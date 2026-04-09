@@ -15,6 +15,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.get("/")
+def read_root():
+    return {"message": "FastAPI 서버가 정상적으로 작동 중입니다!"}
+
 DB_CONFIG = {
     'host': 'localhost',
     'user': 'root',
@@ -43,7 +47,7 @@ def get_carbon_factors():
         if 'conn' in locals() and conn.is_connected(): conn.close()
 
 #사용자의 기업 정보 입력과 csv 파일 업로드
-@app.post("/upload-usage")
+@app.post("/api/upload-usage")
 async def upload_usage_csv(
     company_id: str=Form(...),
     company_name: str=Form(...),
@@ -137,4 +141,4 @@ async def upload_usage_csv(
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="127.0.0.1", port=8000)

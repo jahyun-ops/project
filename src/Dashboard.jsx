@@ -44,7 +44,7 @@ function Dashboard() {
       setIsUploading(true);
       
       // 실제 백엔드 API 주소로 요청 (현재는 로컬 테스트용)
-      const response = await fetch('http://localhost:8000/api/upload-usage', {
+      const response = await fetch('http://127.0.0.1:8000/api/upload-usage', {
         method: 'POST',
         body: formData // Content-Type은 브라우저가 알아서 'multipart/form-data'로 설정해줍니다.
       });

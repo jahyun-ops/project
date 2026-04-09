@@ -1,106 +1,117 @@
-import React, { useState } from 'react';
-import { Sparkles, MessageSquare, Loader2, Download, Target, Lightbulb } from 'lucide-react';
+import React, { useRef } from 'react';
+import jsPDF from 'jspdf';
+import html2canvas from 'html2canvas';
 
-export default function Report() {
-  const [reductionTarget, setReductionTarget] = useState(10);
-  const [aiResponse, setAiResponse] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
+function Report() {
+  const reportRef = useRef(); // PDF로 만들 영역을 지정하기 위한 변수
 
-  // AI에게 보낼 컨텍스트 
-  const projectContext = {
-    industry: "배전반 및 전기 자동제어반 제조업 (코드: 28123)", // [cite: 8]
-    topEmissionSource: "도시가스 (기여도: 83.3%)", // 
-    modelUsed: "Random Forest & Isolation Forest" // [cite: 63, 108]
-  };
-
-  const fetchAIStrategy = async () => {
-    setIsLoading(true);
+  const downloadPDF = async () => {
+    const element = reportRef.current;
+    // 스케일을 높여 고화질 캡처
+    const canvas = await html2canvas(element, { scale: 2 });
+    const imgData = canvas.toDataURL('image/png');
     
-    /* 실제 구현 시: 
-       const response = await fetch('/api/v1/ai/strategy', {
-         method: 'POST',
-         body: JSON.stringify({ target: reductionTarget, context: projectContext })
-       });
-    */
-
-    // AI 응답 시뮬레이션 (LLM이 생성한 듯한 맞춤형 답변)
-    setTimeout(() => {
-      setAiResponse(`
-        분석 결과, 귀사의 주된 배출원은 도시가스(83.3%)로 확인되었습니다. 
-        목표하신 ${reductionTarget}% 감축을 위해 다음 전략을 제안합니다:
-        
-        1. 가스 연소 효율 최적화: 도시가스 비중이 압도적이므로, 보일러 및 가열로의 공연비 자동 제어 시스템 도입이 가장 시급합니다.
-        2. 스마트 배전반 교체: 업종 특성(코드 28123)을 살려 자체 생산하는 배전반에 전력 분석 기능을 통합, 실시간 모니터링을 강화하세요.
-        3. 이상치 즉각 대응: Isolation Forest 모델에서 탐지된 상위 3%의 이상 배출 패턴 발생 시 자동 알람 시스템을 구축하여 손실을 최소화해야 합니다.
-      `);
-      setIsLoading(false);
-    }, 2000);
+    const pdf = new jsPDF('p', 'mm', 'a4');
+    const imgWidth = 210; // A4 가로 세팅
+    const pageHeight = 297; // A4 세로 세팅 
+    const imgHeight = (canvas.height * imgWidth) / canvas.width; // 실제 전체 이미지 높이
+    
+    let heightLeft = imgHeight; // 남은 이미지 높이
+    let position = 0; // 시작 위치
+  
+    // 첫 번째 페이지 추가
+    pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
+    heightLeft -= pageHeight;
+  
+    // 리포트가 한 장(297mm)보다 길면 계속 다음 페이지 추가
+    while (heightLeft > 0) {
+      position = heightLeft - imgHeight; // 다음 페이지가 시작될 이미지 위치 계산
+      pdf.addPage();
+      pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
+      heightLeft -= pageHeight;
+    }
+  
+    pdf.save("Eco-Track_Full_Report.pdf");
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6 p-4">
-      <div className="bg-white p-8 rounded-[2.5rem] shadow-sm border border-slate-100">
-        <div className="flex items-center gap-3 mb-8">
-          <div className="p-3 bg-indigo-600 rounded-2xl text-white">
-            <Target size={24} />
-          </div>
-          <div>
-            <h2 className="text-2xl font-black text-slate-900 tracking-tight">AI 전략 제안 리포트</h2>
-            <p className="text-slate-400 text-sm">목표 설정에 따른 AI 맞춤형 감축 로드맵</p>
-          </div>
+    <div className="space-y-6 animate-fade-in">
+      {/* 상단 헤더 및 버튼 영역 */}
+      <div className="bg-emerald-600 p-8 rounded-3xl shadow-lg text-white flex justify-between items-center">
+        <div>
+          <h2 className="text-3xl font-black mb-2 flex items-center">
+            <svg className="w-8 h-8 mr-3 text-emerald-200" fill="currentColor" viewBox="0 0 20 20">
+              <path d="M10 12a2 2 0 100-4 2 2 0 000 4z"></path>
+              <path fillRule="evenodd" d="M.458 10C1.732 5.943 5.522 3 10 3s8.268 2.943 9.542 7c-1.274 4.057-5.064 7-9.542 7S1.732 14.057.458 10zM14 10a4 4 0 11-8 0 4 4 0 018 0z" clipRule="evenodd"></path>
+            </svg>
+            AI 통합 분석 리포트
+          </h2>
+          <p className="text-emerald-100">기업 분석 결과 향후 3개월 맞춤형 저감 전략 제안</p>
         </div>
-
-        {/* 감축 목표 슬라이더 */}
-        <div className="mb-10 bg-slate-50 p-6 rounded-3xl border border-slate-100">
-          <div className="flex justify-between items-end mb-4">
-            <label className="font-bold text-slate-700">목표 감축률 설정</label>
-            <span className="text-3xl font-black text-indigo-600">{reductionTarget}%</span>
-          </div>
-          <input 
-            type="range" min="5" max="30" value={reductionTarget} 
-            onChange={(e) => setReductionTarget(e.target.value)}
-            className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
-          />
-          <div className="flex justify-between text-xs text-slate-400 mt-2 font-medium">
-            <span>최소 5%</span>
-            <span>최대 30%</span>
-          </div>
-        </div>
-
-        {/* AI 호출 버튼 */}
+        
+        {/* PDF 다운로드 버튼 */}
         <button 
-          onClick={fetchAIStrategy}
-          disabled={isLoading}
-          className="w-full py-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl font-bold transition-all flex items-center justify-center gap-2 shadow-lg shadow-indigo-100 disabled:opacity-50"
+          onClick={downloadPDF}
+          className="bg-white text-emerald-600 font-bold py-3 px-6 rounded-2xl hover:bg-emerald-50 transition-colors shadow-lg flex items-center"
         >
-          {isLoading ? (
-            <Loader2 className="animate-spin" size={20} />
-          ) : (
-            <Sparkles size={20} />
-          )}
-          {isLoading ? "전략 생성 중..." : "제미나이 AI에게 감축 전략 물어보기"}
+          <svg className="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path>
+          </svg>
+          PDF로 내보내기
         </button>
-
-        {/* AI 응답 영역 */}
-        {aiResponse && (
-          <div className="mt-8 animate-in fade-in slide-in-from-top-4 duration-500">
-            <div className="bg-indigo-50/50 rounded-3xl p-8 border border-indigo-100">
-              <div className="flex items-center gap-2 text-indigo-600 mb-4 font-bold">
-                <Lightbulb size={20} />
-                <span>AI 분석 결과</span>
-              </div>
-              <div className="text-slate-700 leading-relaxed whitespace-pre-wrap">
-                {aiResponse}
-              </div>
-            </div>
-          </div>
-        )}
       </div>
 
-      <button className="w-full py-4 bg-slate-900 text-white rounded-2xl font-bold flex items-center justify-center gap-2 hover:bg-black transition-colors">
-        <Download size={20} />
-        PDF 리포트 저장하기
-      </button>
+      {/* PDF로 캡처될 영역 (ref 설정) */}
+      <div ref={reportRef} className="bg-white p-8 lg:p-12 rounded-3xl shadow-sm border border-slate-200">
+        <h3 className="text-2xl font-bold text-slate-800 border-b-2 border-emerald-100 pb-2 mb-6">향후 3개월 탄소 중립 전략 제안</h3>
+        
+        <div className="space-y-8">
+          <section>
+            <h4 className="text-lg font-bold text-emerald-600 mb-2">1. 분석 요약</h4>
+            <p className="text-slate-600 leading-relaxed">
+              예측 결과, 동절기 에너지 사용 패턴으로 인해 향후 3개월간 탄소 배출량이 약 12% 증가할 것으로 예상됩니다. 
+              특히 감지한 지난달의 이상치는 설비 노후화로 인한 전력 누수일 가능성이 높습니다.
+            </p>
+          </section>
+
+          <section>
+            <h4 className="text-lg font-bold text-emerald-600 mb-2">2. 핵심 저감 타겟</h4>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="p-4 bg-slate-50 rounded-xl border border-slate-100">
+                <span className="font-bold text-slate-800 block mb-1">최우선 타겟: 전력</span>
+                <p className="text-sm text-slate-500">기여도 42.5% 차지. 피크 시간대 부하 조절 필수.</p>
+              </div>
+              
+            </div>
+          </section>
+
+          <section>
+            <h4 className="text-lg font-bold text-emerald-600 mb-2">3. 월별 실행 계획 (Action Plan)</h4>
+            <div className="border-l-4 border-emerald-500 pl-6 space-y-4">
+              <div>
+                <span className="font-bold text-slate-800">1개월차: 모니터링 강화</span>
+                <p className="text-sm text-slate-500">실시간 전력 모니터링 대시보드 도입 및 이상치 즉각 대응 체계 구축</p>
+              </div>
+              <div>
+                <span className="font-bold text-slate-800">2개월차: 설비 최적화</span>
+                <p className="text-sm text-slate-500">가스 보일러 연소 효율 점검 및 단열재 보수 작업 진행</p>
+              </div>
+              <div>
+                <span className="font-bold text-slate-800">3개월차: 탄소 상쇄</span>
+                <p className="text-sm text-slate-500">신재생 에너지 공급인증서(REC) 구매 및 장기 저감 로드맵 수립</p>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        {/* 리포트 하단 서명란 (전문적인 느낌 추가) */}
+        <div className="mt-12 pt-8 border-t border-slate-100 flex justify-between items-center text-slate-400 text-sm">
+          <span>발행일: 2026. 04. 06</span>
+          <span className="font-bold text-emerald-600">ECO-TRACK AI 분석 시스템</span>
+        </div>
+      </div>
     </div>
   );
 }
+
+export default Report;

@@ -6,7 +6,7 @@ db_config = {
     'host': 'localhost',
     'user': 'root',
     'password': '2003', 
-    'database': 'CarbonDB'
+    'database': 'EcoDB'
 }
 
 # 2. 에너지원 코드 매핑 딕셔너리 (CSV의 코드를 이름으로 변환)
@@ -24,7 +24,7 @@ def upload_carbon_factor(file_path):
         df = pd.read_csv(file_path, encoding='utf-8-sig')
         
         # 에너지원 이름 컬럼 추가
-        df['energy_name'] = df['에너지원코드'].map(energy_map).fillna('기타')
+        #df['energy_name'] = df['에너지원코드'].map(energy_map).fillna('기타')
 
         # DB 연결
         conn = mysql.connector.connect(**db_config)
@@ -32,10 +32,10 @@ def upload_carbon_factor(file_path):
 
         insert_query = """
         INSERT INTO Carbon_Factor 
-        (target_year, energy_code, energy_name, emission_factor)
-        VALUES (%s, %s, %s, %s)
+        (target_year, energy_code, emission_factor)
+        VALUES (%s, %s, %s)
         ON DUPLICATE KEY UPDATE
-        energy_name = VALUES(energy_name),
+        energy_code = VALUES(energy_code),
         emission_factor = VALUES(emission_factor);
         """
 
@@ -45,7 +45,6 @@ def upload_carbon_factor(file_path):
             data_to_db.append((
                 int(row['대상연도']),
                 row['에너지원코드'],
-                row['energy_name'],
                 float(row['탄소배출계수'])
             ))
 

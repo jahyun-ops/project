@@ -23,7 +23,7 @@ DB_CONFIG = {
     'host': 'localhost',
     'user': 'root',
     'password': '2003',
-    'database': 'CarbonDB'
+    'database': 'EcoDB'
 }
 
 # DB에서 탄소 배출계수 가져오는 함수
@@ -70,11 +70,20 @@ async def upload_usage_csv(
 
     processed_data = []
     
+    conn=mysql.connector.connect(**DB_CONFIG)
+    cursor =conn.cursor()
     try:
-        # 4. 기업 정보 처리
-        conn=mysql.connector.connect(**DB_CONFIG)
-        cursor =conn.cursor()
         
+        # 업종 코드 유효성 검사
+        # 테이블 명은 실제 DB 설계에 맞춰 'Industry_Category' 등으로 수정하세요.
+        cursor.execute("SELECT COUNT(*) FROM Industry_Code WHERE industry_code = %s", (industry_code,))
+        if cursor.fetchone()[0] == 0:
+            raise HTTPException(
+                status_code=400, 
+                detail=f"입력하신 업종 코드({industry_code})는 존재하지 않습니다. 유효한 표준업종코드를 입력해주세요."
+            )
+            
+        # 기업 정보 처리
         #기업이 없으면 삽입, 있으면 정보 업데이트 
         company_sql = """
         INSERT INTO Company (company_id, company_name, industry_code)
@@ -90,10 +99,7 @@ async def upload_usage_csv(
         for _, row in df.iterrows():
             year = int(row['년'])
             month = int(row['월'])
-            
-            # 시계열 변환 (Sine/Cosine)
-            month_sin = float(np.sin(2 * np.pi * (month - 1) / 12))
-            month_cos = float(np.cos(2 * np.pi * (month - 1) / 12))
+        
             
             # 계수 적용 (해당 연도 없으면 최신 연도 사용)
             target_year = year if year in coef_dict else max(coef_dict.keys())
@@ -108,7 +114,7 @@ async def upload_usage_csv(
             )
 
             processed_data.append((
-                company_id ,year, month, month_sin, month_cos,
+                company_id ,year, month,
                 float(row['전력']), float(row['휘발유']), float(row['경유']), 
                 float(row['부탄']), float(row['도시가스']), total_emis
             ))
@@ -125,16 +131,27 @@ async def upload_usage_csv(
         # 5. DB 저장
         company_usage_sql = """
         INSERT INTO Company_Usage 
-        (company_id, target_year, target_month, month_sin, month_cos, 
+        (company_id, target_year, target_month, 
          elec_usage, gasline_usage, diesel_usage, butane_usage, gas_usage, total_emission)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON DUPLICATE KEY UPDATE
+        elec_usage = VALUES(elec_usage),
+        gasline_usage = VALUES(gasline_usage),
+        diesel_usage = VALUES(diesel_usage),
+        butane_usage = VALUES(butane_usage),
+        gas_usage = VALUES(gas_usage),
+        total_emission = VALUES(total_emission)
         """
         cursor.executemany(company_usage_sql, processed_data)
         conn.commit()
         
         return {"message": f"{company_name}({company_id}) 데이터 저장 성공", "count": len(processed_data)}
 
+    except HTTPException as he:
+        # HTTPException은 그대로 다시 발생시켜 프론트에 전달
+        raise he
     except Exception as e:
+        conn.rollback()
         raise HTTPException(status_code=500, detail=f"처리 중 오류 발생: {str(e)}")
     finally:
         if 'conn' in locals() and conn.is_connected(): conn.close()

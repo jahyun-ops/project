@@ -52,7 +52,7 @@ function Analysis() {
         setPredictionData([...forecastRes.data.actual, forecastRes.data.connectionPoint, ...forecastRes.data.predict]);
         setRadarData(radarRes.data);
 
-        // 3. 🚀 기여도 1위 변수명 매핑 확장 (새로운 학습 변수 한글명 등록)
+        // 3. 기여도 1위 변수명 매핑 확장 (새로운 학습 변수 한글명 등록)
         const featureNameMapping = {
           'elec_usage': '전력 사용량', 
           'gasline_usage': '휘발유 사용량', 
@@ -102,7 +102,7 @@ function Analysis() {
         </div>
       </div>
 
-      {/* 섹션 2: 🚀 향후 예측 차트 고도화 (우측 보조축 및 기온/휴무일 선 추가) */}
+      {/* 섹션 2: 향후 예측 차트 고도화 (우측 보조축 및 기온/휴무일 선 추가) */}
       <div className="bg-white p-8 rounded-3xl shadow-sm border border-slate-200">
         <h2 className="text-xl font-bold text-slate-800 mb-2">최근 조업 환경 분석 및 향후 6개월 탄소 배출 예측</h2>
         <p className="text-xs text-slate-400 mb-6">* 우측 축을 통해 예측된 기온 환경과 휴무 일수 요소를 함께 비교 분석합니다.</p>
@@ -115,7 +115,7 @@ function Analysis() {
               {/* 왼쪽 Y축: 탄소 배출량 용 */}
               <YAxis yAxisId="left" axisLine={false} tickLine={false} />
               
-              {/* 우측 Y축: 기온 및 휴무일수 공용 보조축 추가 🚀 */}
+              {/* 우측 Y축: 기온 및 휴무일수 공용 보조축 추가 */}
               <YAxis yAxisId="right" orientation="right" axisLine={false} tickLine={false} />
               
               <Tooltip />

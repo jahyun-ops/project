@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 
-// 기상지역 PDF 데이터를 기반으로 한 지역-기상ID 매핑 테이블
+// 지역-기상ID 매핑 테이블
 const WEATHER_STATIONS = [
   { id: '108', name: '서울' },
   { id: '133', name: '대전' },
@@ -12,13 +12,13 @@ const WEATHER_STATIONS = [
   { id: '156', name: '광주' },
   { id: '159', name: '부산' },
   { id: '184', name: '제주' },
-  // 필요한 지역을 PDF 목록(100~99번)에서 보고 더 추가하실 수 있습니다.
+  // 목록 추가 필요
 ];
 
 function Dashboard() {
   const [isUploading, setIsUploading] = useState(false);
   
-  // 1. 기업 정보 및 지역 정보(station_id) 상태 관리 🚀
+  // 1. 기업 정보 및 지역 정보(station_id) 상태 관리
   const [companyInfo, setCompanyInfo] = useState({
     id: '',
     name: '',
@@ -42,7 +42,7 @@ function Dashboard() {
 
   // 2. 통합 전송 함수
   async function handleUpload() {
-    // 유효성 검사에 station_id(지역) 누락 체크 추가 🚀
+    // 유효성 검사에 station_id(지역) 누락 체크 추가 
     if (!companyInfo.id || !companyInfo.name || !companyInfo.code || !companyInfo.station_id || !selectedFile) {
       alert("모든 기업 정보, 지역 선택 및 CSV 파일을 입력해 주세요!");
       return;
@@ -53,7 +53,7 @@ function Dashboard() {
     formData.append('company_id', companyInfo.id);
     formData.append('company_name', companyInfo.name);
     formData.append('industry_code', companyInfo.code);
-    formData.append('station_id', companyInfo.station_id); // 백엔드로 기상 ID 전송 🚀
+    formData.append('station_id', companyInfo.station_id); // 백엔드로 기상 ID 전송 
 
     try {
       setIsUploading(true);
@@ -85,7 +85,6 @@ function Dashboard() {
           <h2 className="text-2xl font-bold text-slate-800 mb-2">기업 정보 및 데이터 업로드</h2>
           <p className="text-slate-500 mb-8">기업 정보를 입력하고 에너지 사용량 CSV 파일을 업로드해 주세요.</p>
           
-          {/* --- 섹션 1: 기업 정보 및 지역 입력 영역 수정 🚀 --- */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-10">
             <div>
               <label className="block text-sm font-bold text-slate-700 mb-2">기업 ID</label>
@@ -111,7 +110,6 @@ function Dashboard() {
                 className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
               />
             </div>
-            {/* 지역 선택 셀렉트 박스 추가 🚀 */}
             <div>
               <label className="block text-sm font-bold text-slate-700 mb-2">지역</label>
               <select
@@ -123,14 +121,13 @@ function Dashboard() {
                 <option value="">지역 선택</option>
                 {WEATHER_STATIONS.map(station => (
                   <option key={station.id} value={station.id}>
-                    {station.name}  {/* 🚀 여기를 이름만 나오게 수정하면 화면에는 '대전', '서울'만 깔끔하게 보입니다! */}
+                    {station.name}  
                     </option>
                 ))}
                 </select>
             </div>
           </div>
 
-          {/* --- 섹션 2 & 3 기 존동일 --- */}
           <div className="space-y-4">
             <label className={`flex flex-col items-center justify-center w-full h-44 border-2 border-dashed rounded-2xl cursor-pointer transition-colors ${selectedFile ? 'border-emerald-500 bg-emerald-50' : 'border-slate-300 bg-slate-50 hover:bg-emerald-50'}`}>
               <div className="flex flex-col items-center justify-center pt-5 pb-6">

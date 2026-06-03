@@ -4,6 +4,19 @@ import pandas as pd
 import numpy as np
 import mysql.connector
 import io
+import joblib
+
+import joblib
+from predict import (   
+    DB_CONFIG,      
+    load_training_data_from_db,
+    predict_next_6_months,
+    save_predictions_to_db,
+    get_calendar_features,
+    kr_holidays
+)
+
+MODEL_PATH = "../models/ensemble_model.pkl"
 
 app = FastAPI()
 
@@ -15,26 +28,39 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-DB_CONFIG = {
-    'host': 'localhost',
-    'user': 'root',
-    'password': '2003',
-    'database': 'CarbonDB'
-}
+# ── 서버 시작 시 모델 1회 로드 ──────────────────────────
+model_bundle = None
 
-# DB에서 탄소 배출계수 가져오는 함수
+@app.on_event("startup")
+def load_model():
+    global model_bundle
+    try:
+        model_bundle = joblib.load(MODEL_PATH)
+        print(f"[모델 로드 완료] {MODEL_PATH}")
+    except FileNotFoundError:
+        print("[경고] 저장된 모델 없음 — /api/train 먼저 호출 필요")
+
+
+@app.get("/")
+def read_root():
+    return {"message": "FastAPI 서버가 정상적으로 작동 중입니다!"}
+
+
+# ── DB에서 탄소 배출계수 가져오는 함수─────────────────────────────────────────────
+
 def get_carbon_factors():
+    """DB에서 탄소 배출계수 딕셔너리 반환"""
     factors = {}
     try:
         conn = mysql.connector.connect(**DB_CONFIG)
         cursor = conn.cursor(dictionary=True)
-        cursor.execute("SELECT target_year, energy_code, emission_factor FROM Carbon_Factor")
-        rows = cursor.fetchall()
-        for row in rows:
+        cursor.execute(
+            "SELECT target_year, energy_code, emission_factor FROM Carbon_Factor"
+        )
+        for row in cursor.fetchall():
             year = int(row['target_year'])
             code = row['energy_code']
-            if year not in factors: factors[year] = {}
-            factors[year][code] = float(row['emission_factor'])
+            factors.setdefault(year, {})[code] = float(row['emission_factor'])
         return factors
     except Exception as e:
         print(f"계수 로드 실패: {e}")
@@ -67,6 +93,8 @@ async def upload_usage_csv(
     processed_data = []
     return_data = [] # 프론트엔드(React) 대시보드로 즉시 반환할 데이터 리스트
     
+    conn=mysql.connector.connect(**DB_CONFIG)
+    cursor =conn.cursor()
     try:
         # 4. 기업 정보 처리
         conn = mysql.connector.connect(**DB_CONFIG)
@@ -83,14 +111,11 @@ async def upload_usage_csv(
         cursor.execute(company_sql, (company_id, company_name, industry_code))
         conn.commit() # 기업 정보 커밋
         
-        # 5. 데이터 변환 및 계산
+        # 6. 데이터 변환 및 계산
         for _, row in df.iterrows():
             year = int(row['년'])
             month = int(row['월'])
-            
-            # 시계열 변환 (Sine/Cosine)
-            month_sin = float(np.sin(2 * np.pi * (month - 1) / 12))
-            month_cos = float(np.cos(2 * np.pi * (month - 1) / 12))
+        
             
             # 계수 적용 (해당 연도 없으면 최신 연도 사용)
             target_year = year if year in coef_dict else max(coef_dict.keys())
@@ -150,10 +175,83 @@ async def upload_usage_csv(
             "data": return_data
         }
 
+    except HTTPException as he:
+        # HTTPException은 그대로 다시 발생시켜 프론트에 전달
+        raise he
     except Exception as e:
+        conn.rollback()
         raise HTTPException(status_code=500, detail=f"처리 중 오류 발생: {str(e)}")
     finally:
         if 'conn' in locals() and conn.is_connected(): conn.close()
+
+# ── 예측 엔드포인트 ───────────────────────────────────────
+@app.post("/api/predict")
+def predict(company_id: str = Form(...)):
+    if model_bundle is None:
+        raise HTTPException(status_code=503, detail="모델이 로드되지 않았습니다. /api/train을 먼저 호출하세요.")
+
+    try:
+        model    = model_bundle['model']
+        defaults = model_bundle['feature_defaults']
+
+        # company_id 기준으로 해당 기업의 최근 데이터 로드
+        conn = mysql.connector.connect(**DB_CONFIG)
+        query = """
+        SELECT 
+            target_year AS `년`, target_month AS `월`,
+            elec_usage AS `전력`, gasline_usage AS `휘발유`,
+            diesel_usage AS `경유`, butane_usage AS `부탄`,
+            gas_usage AS `도시가스`, total_emission AS `총 온실가스 배출량`
+        FROM Company_Usage
+        WHERE company_id = %s
+        ORDER BY target_year, target_month
+        """
+        df = pd.read_sql(query, conn, params=(company_id,))
+        conn.close()
+
+        if df.empty:
+            raise HTTPException(status_code=404, detail=f"{company_id} 데이터가 없습니다.")
+
+        # elec_gas_ratio 파생변수 재생성
+        df['elec_gas_ratio'] = df['전력'] / (df['도시가스'] + 1e-9)
+
+        # 예측 실행
+        pred_df, future_df = predict_next_6_months(model, df, defaults, company_id)
+        pred_df['company_id'] = company_id
+
+        # DB 저장
+        save_predictions_to_db(pred_df)
+
+        # 응답 반환
+        return {
+            "company_id": company_id,
+            "predictions": pred_df[['년', '월', 'pred_emission']].to_dict(orient='records')
+        }
+
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"예측 중 오류: {str(e)}")
+
+
+# ── 모델 재학습 엔드포인트 (필요 시 호출) ─────────────────
+@app.post("/api/train")
+def retrain_model():
+    global model_bundle
+    try:
+        from train_and_save import (
+            load_training_data_from_db as load_data,
+            train_ensemble_model,
+            save_model
+        )
+        training_data = load_data()
+        trained_model, feature_defaults = train_ensemble_model(training_data)
+        save_model(trained_model, feature_defaults)
+        model_bundle = joblib.load(MODEL_PATH)
+        return {"message": "모델 재학습 및 저장 완료"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"학습 중 오류: {str(e)}")
+
 
 if __name__ == "__main__":
     import uvicorn

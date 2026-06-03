@@ -13,18 +13,42 @@ db_config = {
     'host': 'localhost',
     'user': 'root',
     'password': '2003', 
-    'database': 'CarbonDB'
+    'database': 'EcoDB'
 }
 
+#industry_code 테이블의 모든 코드 가져오기
+def get_all_industry_codes():
+    codes = []
+    try:
+        conn = mysql.connector.connect(**db_config)
+        cursor = conn.cursor()
+        # industry_code 테이블에서 코드만 조회
+        cursor.execute("SELECT industry_code FROM Industry_Code")
+        rows = cursor.fetchall()
+        codes = [str(row[0]) for row in rows] # API 쿼리를 위해 문자열로 변환
+        return codes
+    except mysql.connector.Error as err:
+        print(f"업종 코드 로드 실패: {err}")
+        return []
+    finally:
+        if 'conn' in locals() and conn.is_connected():
+            conn.close()
+
+
+q4_list = get_all_industry_codes()
+if not q4_list:
+    print("업종 코드가 없습니다. 프로그램을 종료합니다.")
+    exit()
+    
 start_year, end_year = 2018, 2025 
 years = [str(y) for y in range(start_year, end_year + 1)]
-q4_list = ['28123'] 
 summary_data = []
 
 print(f"--- 데이터 수집 및 DB 저장 시작 ---")
 
 # --- 데이터 수집 루프 ---
 for year in years:
+    print(f"\n[{year}년 데이터 수집 중...]")
     for target_q4 in q4_list:
         params = {
             'ServiceKey': api_key,
@@ -56,7 +80,7 @@ for year in years:
                     print(f" > {year}년 / 코드 {target_q4}: 수집 성공")
         except Exception as e:
             print(f" > 오류 발생: {e}")
-        time.sleep(0.3)
+        time.sleep(0.2)
 
 # --- DB 저장 로직 ---
 if summary_data:

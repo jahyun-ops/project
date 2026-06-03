@@ -4,20 +4,19 @@ import pandas as pd
 import numpy as np
 import mysql.connector
 import io
-# main.py 상단 추가 import
 import joblib
-from predict import (          # train_and_save.py에서 함수들을 predict.py로 분리 권장
+
+import joblib
+from predict import (   
+    DB_CONFIG,      
     load_training_data_from_db,
     predict_next_6_months,
     save_predictions_to_db,
     get_calendar_features,
     kr_holidays
 )
-import pandas as pd
 
-MODEL_PATH = "./models/ensemble_model.pkl"
-
-
+MODEL_PATH = "../models/ensemble_model.pkl"
 
 app = FastAPI()
 
@@ -46,39 +45,37 @@ def load_model():
 def read_root():
     return {"message": "FastAPI 서버가 정상적으로 작동 중입니다!"}
 
-DB_CONFIG = {
-    'host': 'localhost',
-    'user': 'root',
-    'password': '2003',
-    'database': 'EcoDB'
-}
 
-# DB에서 탄소 배출계수 가져오는 함수
+# ── DB에서 탄소 배출계수 가져오는 함수─────────────────────────────────────────────
+
 def get_carbon_factors():
+    """DB에서 탄소 배출계수 딕셔너리 반환"""
     factors = {}
     try:
         conn = mysql.connector.connect(**DB_CONFIG)
         cursor = conn.cursor(dictionary=True)
-        cursor.execute("SELECT target_year, energy_code, emission_factor FROM Carbon_Factor")
-        rows = cursor.fetchall()
-        for row in rows:
+        cursor.execute(
+            "SELECT target_year, energy_code, emission_factor FROM Carbon_Factor"
+        )
+        for row in cursor.fetchall():
             year = int(row['target_year'])
             code = row['energy_code']
-            if year not in factors: factors[year] = {}
-            factors[year][code] = float(row['emission_factor'])
+            factors.setdefault(year, {})[code] = float(row['emission_factor'])
         return factors
     except Exception as e:
         print(f"계수 로드 실패: {e}")
         return {}
     finally:
-        if 'conn' in locals() and conn.is_connected(): conn.close()
-
-#사용자의 기업 정보 입력과 csv 파일 업로드
+        if 'conn' in locals() and conn.is_connected():
+            conn.close()
+            
+# ── 업로드 엔드포인트 ────────────────────────────────────────
 @app.post("/api/upload-usage")
 async def upload_usage_csv(
     company_id: str=Form(...),
     company_name: str=Form(...),
     industry_code: int=Form(...),
+    region: str = Form(...),
     file: UploadFile = File(...)
     ):
     # 1. 파일 확장자 체크
@@ -101,7 +98,7 @@ async def upload_usage_csv(
     cursor =conn.cursor()
     try:
         
-        # 업종 코드 유효성 검사
+        # 4. 업종 코드 유효성 검사
         # 테이블 명은 실제 DB 설계에 맞춰 'Industry_Category' 등으로 수정하세요.
         cursor.execute("SELECT COUNT(*) FROM Industry_Code WHERE industry_code = %s", (industry_code,))
         if cursor.fetchone()[0] == 0:
@@ -110,19 +107,22 @@ async def upload_usage_csv(
                 detail=f"입력하신 업종 코드({industry_code})는 존재하지 않습니다. 유효한 표준업종코드를 입력해주세요."
             )
             
-        # 기업 정보 처리
+        # 5. 기업 정보 처리
         #기업이 없으면 삽입, 있으면 정보 업데이트 
-        company_sql = """
-        INSERT INTO Company (company_id, company_name, industry_code)
-        VALUES (%s, %s, %s)
-        ON DUPLICATE KEY UPDATE 
-        company_name = VALUES(company_name), 
-        industry_code = VALUES(industry_code)
-        """
-        cursor.execute(company_sql, (company_id, company_name, industry_code))
+        cursor.execute( 
+            """
+            INSERT INTO Company (company_id, company_name, industry_code,region)
+            VALUES (%s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE 
+                company_name = VALUES(company_name), 
+                industry_code = VALUES(industry_code),
+                region = VALUES(region)
+            """,
+            (company_id, company_name, industry_code, region)
+        )
         conn.commit() #기업 정보 커밋
         
-        # 5. 데이터 변환 및 계산
+        # 6. 데이터 변환 및 계산
         for _, row in df.iterrows():
             year = int(row['년'])
             month = int(row['월'])
@@ -145,34 +145,28 @@ async def upload_usage_csv(
                 float(row['전력']), float(row['휘발유']), float(row['경유']), 
                 float(row['부탄']), float(row['도시가스']), total_emis
             ))
-
-        #Select 하기
-        #만약 있으면 skip 
-        # int sCnt = select 
-        # if (sCnt == 0) then
-        #     insert
-        # } else {
-        #     update or skip
-        # }
         
-        # 5. DB 저장
-        company_usage_sql = """
-        INSERT INTO Company_Usage 
-        (company_id, target_year, target_month, 
-         elec_usage, gasline_usage, diesel_usage, butane_usage, gas_usage, total_emission)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-        ON DUPLICATE KEY UPDATE
-        elec_usage = VALUES(elec_usage),
-        gasline_usage = VALUES(gasline_usage),
-        diesel_usage = VALUES(diesel_usage),
-        butane_usage = VALUES(butane_usage),
-        gas_usage = VALUES(gas_usage),
-        total_emission = VALUES(total_emission)
-        """
-        cursor.executemany(company_usage_sql, processed_data)
+        # 7. DB 저장(company_usage에 저장)
+        cursor.executemany(
+            """
+            INSERT INTO Company_Usage
+                (company_id, target_year, target_month,
+                 elec_usage, gasline_usage, diesel_usage,
+                 butane_usage, gas_usage, total_emission)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                elec_usage     = VALUES(elec_usage),
+                gasline_usage  = VALUES(gasline_usage),
+                diesel_usage   = VALUES(diesel_usage),
+                butane_usage   = VALUES(butane_usage),
+                gas_usage      = VALUES(gas_usage),
+                total_emission = VALUES(total_emission)
+            """,
+            processed_data
+        )
         conn.commit()
         
-        return {"message": f"{company_name}({company_id}) 데이터 저장 성공", "count": len(processed_data)}
+        return {"message": f"{company_name}({company_id}) 데이터 저장 성공", "count": len(processed_data),"region": region,}
 
     except HTTPException as he:
         # HTTPException은 그대로 다시 발생시켜 프론트에 전달
@@ -198,7 +192,7 @@ def predict(company_id: str = Form(...)):
         query = """
         SELECT 
             target_year AS `년`, target_month AS `월`,
-            elec_usage AS `전력`, gasoline_usage AS `휘발유`,
+            elec_usage AS `전력`, gasline_usage AS `휘발유`,
             diesel_usage AS `경유`, butane_usage AS `부탄`,
             gas_usage AS `도시가스`, total_emission AS `총 온실가스 배출량`
         FROM Company_Usage
@@ -215,7 +209,7 @@ def predict(company_id: str = Form(...)):
         df['elec_gas_ratio'] = df['전력'] / (df['도시가스'] + 1e-9)
 
         # 예측 실행
-        pred_df, future_df = predict_next_6_months(model, df, defaults)
+        pred_df, future_df = predict_next_6_months(model, df, defaults, company_id)
         pred_df['company_id'] = company_id
 
         # DB 저장

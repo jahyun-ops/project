@@ -58,7 +58,7 @@ function Dashboard() {
     try {
       setIsUploading(true);
       
-      const response = await fetch('http://localhost:8000/upload-usage', {
+      const response = await fetch('http://127.0.0.1:8000/upload-usage', { //포트번호 8000번 주소 일치 처리
         method: 'POST',
         body: formData 
       });

@@ -32,13 +32,14 @@ function Analysis() {
       try {
         setIsLoading(true);
         const companyId = 'companyA';
+        const BASE_URL = 'http://127.0.0.1:8000'; // 백엔드 타겟 주소 명시
 
         // 실제 API 호출
         const [historyRes, forecastRes, radarRes, topFeatureRes] = await Promise.all([
-          axios.get(`/api/analysis/history/${companyId}`),
-          axios.get(`/api/analysis/forecast/${companyId}`), 
-          axios.get(`/api/analysis/comparison/${companyId}`),
-          axios.get(`/api/analysis/top-feature/${companyId}`)
+          axios.get(`${BASE_URL}/api/analysis/history/${companyId}`),
+          axios.get(`${BASE_URL}/api/analysis/forecast/${companyId}`), 
+          axios.get(`${BASE_URL}/api/analysis/comparison/${companyId}`),
+          axios.get(`${BASE_URL}/api/analysis/top-feature/${companyId}`)
         ]);
 
         // 1. 과거 데이터 매핑

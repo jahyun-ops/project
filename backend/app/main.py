@@ -74,6 +74,7 @@ async def upload_usage_csv(
     company_id: str = Form(...),
     company_name: str = Form(...),
     industry_code: int = Form(...),
+    station_id: str = Form(...),
     file: UploadFile = File(...)
 ):
     # 1. 파일 확장자 체크
@@ -184,6 +185,59 @@ async def upload_usage_csv(
     finally:
         if 'conn' in locals() and conn.is_connected(): conn.close()
 
+#── 2. Analysis 화면 연동 엔드포인트 ──
+# (1) 섹션 1: 2년 추이 과거 데이터 (이상치 포함)
+@app.get("/api/analysis/history/{company_id}")
+def get_historical_data(company_id: str):
+    # 가짜 데이터/DB 조회 예시 (프론트 규격 일치화)
+    # 실제 구현 시: SELECT target_year, target_month, total_emission, is_anomaly FROM ...
+    mock_history = [
+        {"target_year": 2024, "target_month": 1, "total_emission": 240.5, "is_anomaly": 0},
+        {"target_year": 2024, "target_month": 2, "total_emission": 310.2, "is_anomaly": 1}, # 이상치
+        {"target_year": 2024, "target_month": 3, "total_emission": 225.0, "is_anomaly": 0},
+    ]
+    return mock_history
+
+
+# (2) 섹션 2: 6개월 탄소 배출 및 조업 환경 예측 데이터
+@app.get("/api/analysis/forecast/{company_id}")
+def get_forecast_data(company_id: str):
+    # 프론트가 요구하는 actual, connectionPoint, predict 결합 구조 반환
+    return {
+        "actual": [
+            {"date": "24.10", "actual": 210, "input_avg_temp": 15.2, "off_days": 8},
+            {"date": "24.11", "actual": 230, "input_avg_temp": 8.1, "off_days": 9}
+        ],
+        "connectionPoint": [
+            {"date": "24.12", "actual": 250, "predict": 250, "input_avg_temp": 2.0, "off_days": 10}
+        ],
+        "predict": [
+            {"date": "25.01", "predict": 275, "input_avg_temp": -1.5, "off_days": 11},
+            {"date": "25.02", "predict": 260, "input_avg_temp": 0.5, "off_days": 8}
+        ]
+    }
+
+
+# (3) 섹션 3: 에너지 효율 레이더 차트 데이터
+@app.get("/api/analysis/comparison/{company_id}")
+def get_radar_data(company_id: str):
+    return [
+        {"subject": "전력 효율", "company": 85, "average": 65},
+        {"subject": "가스 가성비", "company": 70, "average": 75},
+        {"subject": "유류 최적화", "company": 90, "average": 60},
+        {"subject": "기후 대처력", "company": 65, "average": 70},
+        {"subject": "공휴일 조업도", "company": 80, "average": 55}
+    ]
+
+
+# (4) 섹션 4: 중요 기여도 인자 변수 데이터
+@app.get("/api/analysis/top-feature/{company_id}")
+def get_top_feature(company_id: str):
+    return {
+        "top_feature_name": "input_avg_temp", # 프론트 매핑 테이블에 의해 '평균 기온'으로 자동 변환됨
+        "top_feature_importance": 42.5
+    }
+    
 # ── 예측 엔드포인트 ───────────────────────────────────────
 @app.post("/api/predict")
 def predict(company_id: str = Form(...)):

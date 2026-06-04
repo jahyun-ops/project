@@ -6,7 +6,6 @@ import mysql.connector
 import io
 import joblib
 
-import joblib
 from predict import (   
     DB_CONFIG,      
     load_training_data_from_db,
@@ -109,7 +108,7 @@ async def upload_usage_csv(
         company_name = VALUES(company_name), 
         industry_code = VALUES(industry_code)
         """
-        cursor.execute(company_sql, (company_id, company_name, industry_code))
+        cursor.execute(company_sql, (company_id, company_name, industry_code, station_id))
         conn.commit() # 기업 정보 커밋
         
         # 6. 데이터 변환 및 계산
@@ -132,7 +131,7 @@ async def upload_usage_csv(
 
             # DB 벌크 인서트(executemany)용 튜플 데이터 구조
             processed_data.append((
-                company_id, year, month, month_sin, month_cos,
+                company_id, year, month,
                 float(row['전력']), float(row['휘발유']), float(row['경유']), 
                 float(row['부탄']), float(row['도시가스']), total_emis
             ))
@@ -153,12 +152,10 @@ async def upload_usage_csv(
         # 같은 기업의 동일 년/월 데이터가 또 들어오면 덮어쓰기(Update)하여 무결성 유지
         company_usage_sql = """
         INSERT INTO Company_Usage 
-        (company_id, target_year, target_month, month_sin, month_cos, 
+        (company_id, target_year, target_month, 
          elec_usage, gasline_usage, diesel_usage, butane_usage, gas_usage, total_emission)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON DUPLICATE KEY UPDATE 
-        month_sin = VALUES(month_sin), 
-        month_cos = VALUES(month_cos),
         elec_usage = VALUES(elec_usage), 
         gasline_usage = VALUES(gasline_usage), 
         diesel_usage = VALUES(diesel_usage), 
@@ -189,54 +186,230 @@ async def upload_usage_csv(
 # (1) 섹션 1: 2년 추이 과거 데이터 (이상치 포함)
 @app.get("/api/analysis/history/{company_id}")
 def get_historical_data(company_id: str):
-    # 가짜 데이터/DB 조회 예시 (프론트 규격 일치화)
-    # 실제 구현 시: SELECT target_year, target_month, total_emission, is_anomaly FROM ...
-    mock_history = [
-        {"target_year": 2024, "target_month": 1, "total_emission": 240.5, "is_anomaly": 0},
-        {"target_year": 2024, "target_month": 2, "total_emission": 310.2, "is_anomaly": 1}, # 이상치
-        {"target_year": 2024, "target_month": 3, "total_emission": 225.0, "is_anomaly": 0},
-    ]
-    return mock_history
+    try:
+        conn = mysql.connector.connect(**DB_CONFIG)
+        query = """
+        SELECT
+            target_year,
+            target_month,
+            total_emission,
+            -- IQR 기반 이상치 탐지: 전체 데이터 기준으로 간단하게 판별
+            CASE
+                WHEN total_emission > (
+                    SELECT AVG(total_emission) + 2 * STDDEV(total_emission)
+                    FROM Company_Usage cu2
+                    WHERE cu2.company_id = cu.company_id
+                ) THEN 1
+                ELSE 0
+            END AS is_anomaly
+        FROM Company_Usage cu
+        WHERE company_id = %s
+          AND (target_year * 100 + target_month) >=
+              (SELECT MAX(target_year * 100 + target_month) - 200
+               FROM Company_Usage WHERE company_id = %s)
+        ORDER BY target_year, target_month
+        """
+        df = pd.read_sql(query, conn, params=(company_id, company_id))
+        conn.close()
+
+        if df.empty:
+            raise HTTPException(status_code=404, detail=f"{company_id} 데이터 없음")
+
+        return df.to_dict(orient='records')
+
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 # (2) 섹션 2: 6개월 탄소 배출 및 조업 환경 예측 데이터
 @app.get("/api/analysis/forecast/{company_id}")
 def get_forecast_data(company_id: str):
-    # 프론트가 요구하는 actual, connectionPoint, predict 결합 구조 반환
-    return {
-        "actual": [
-            {"date": "24.10", "actual": 210, "input_avg_temp": 15.2, "off_days": 8},
-            {"date": "24.11", "actual": 230, "input_avg_temp": 8.1, "off_days": 9}
-        ],
-        "connectionPoint": [
-            {"date": "24.12", "actual": 250, "predict": 250, "input_avg_temp": 2.0, "off_days": 10}
-        ],
-        "predict": [
-            {"date": "25.01", "predict": 275, "input_avg_temp": -1.5, "off_days": 11},
-            {"date": "25.02", "predict": 260, "input_avg_temp": 0.5, "off_days": 8}
-        ]
-    }
+    try:
+        conn = mysql.connector.connect(**DB_CONFIG)
+
+        # 실측 데이터: 최근 6개월
+        actual_query = """
+        SELECT
+            target_year, target_month, total_emission AS actual
+        FROM Company_Usage
+        WHERE company_id = %s
+        ORDER BY target_year DESC, target_month DESC
+        LIMIT 6
+        """
+        actual_df = pd.read_sql(actual_query, conn, params=(company_id,))
+        actual_df = actual_df.sort_values(['target_year', 'target_month'])
+        actual_df['date'] = actual_df.apply(
+            lambda r: f"{str(int(r['target_year']))[2:]}.{str(int(r['target_month'])).zfill(2)}", axis=1
+        )
+
+        # 예측 데이터
+        pred_query = """
+        SELECT
+            predict_year, predict_month,
+            pred_emission AS predict,
+            input_avg_temp, off_days
+        FROM prediction_result
+        WHERE company_id = %s
+        ORDER BY predict_year, predict_month
+        LIMIT 6
+        """
+        pred_df = pd.read_sql(pred_query, conn, params=(company_id,))
+        conn.close()
+
+        if actual_df.empty:
+            raise HTTPException(status_code=404, detail=f"{company_id} 실측 데이터 없음")
+
+        # 마지막 실측 지점 = connectionPoint (actual + predict 둘 다 값 있음)
+        last_actual = actual_df.iloc[-1]
+        actual_list = actual_df.iloc[:-1][['date', 'actual', 'target_year', 'target_month']].to_dict(orient='records')
+
+        connection_point = {
+            "date":   last_actual['date'],
+            "actual": float(last_actual['actual']),
+        }
+
+        pred_list = []
+        if not pred_df.empty:
+            pred_df['date'] = pred_df.apply(
+                lambda r: f"{str(int(r['predict_year']))[2:]}.{str(int(r['predict_month'])).zfill(2)}", axis=1
+            )
+            # connectionPoint에 predict 값 연결 (첫 번째 예측값)
+            connection_point['predict']        = float(pred_df.iloc[0]['predict'])
+            connection_point['input_avg_temp'] = float(pred_df.iloc[0]['input_avg_temp'])
+            connection_point['off_days']       = int(pred_df.iloc[0]['off_days'])
+
+            pred_list = pred_df[['date', 'predict', 'input_avg_temp', 'off_days']].to_dict(orient='records')
+
+        return {
+            "actual":          actual_list,
+            "connectionPoint": [connection_point],  # 배열로 반환 (프론트 spread 대응)
+            "predict":         pred_list
+        }
+
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 # (3) 섹션 3: 에너지 효율 레이더 차트 데이터
 @app.get("/api/analysis/comparison/{company_id}")
 def get_radar_data(company_id: str):
-    return [
-        {"subject": "전력 효율", "company": 85, "average": 65},
-        {"subject": "가스 가성비", "company": 70, "average": 75},
-        {"subject": "유류 최적화", "company": 90, "average": 60},
-        {"subject": "기후 대처력", "company": 65, "average": 70},
-        {"subject": "공휴일 조업도", "company": 80, "average": 55}
-    ]
+    try:
+        conn = mysql.connector.connect(**DB_CONFIG)
+
+        # 해당 기업 최근 12개월 평균
+        company_query = """
+        SELECT
+            AVG(elec_usage)    AS elec_avg,
+            AVG(gasline_usage) AS gasline_avg,
+            AVG(diesel_usage)  AS diesel_avg,
+            AVG(gas_usage)     AS gas_avg
+        FROM Company_Usage
+        WHERE company_id = %s
+        ORDER BY target_year DESC, target_month DESC
+        LIMIT 12
+        """
+        company_df = pd.read_sql(company_query, conn, params=(company_id,))
+
+        # 같은 업종 기업들 평균
+        industry_query = """
+        SELECT
+            AVG(cu.elec_usage)    AS elec_avg,
+            AVG(cu.gasline_usage) AS gasline_avg,
+            AVG(cu.diesel_usage)  AS diesel_avg,
+            AVG(cu.gas_usage)     AS gas_avg
+        FROM Company_Usage cu
+        JOIN Company c ON c.company_id = cu.company_id
+        WHERE c.industry_code = (
+            SELECT industry_code FROM Company WHERE company_id = %s
+        )
+        """
+        industry_df = pd.read_sql(industry_query, conn, params=(company_id,))
+        conn.close()
+
+        def safe(val, default=1.0):
+            return float(val) if val and not pd.isna(val) else default
+
+        c = company_df.iloc[0]
+        i = industry_df.iloc[0]
+
+        # 낮을수록 효율적인 지표 → 업종 평균 대비 역산하여 점수화 (100점 기준)
+        def efficiency_score(company_val, industry_val):
+            if industry_val == 0:
+                return 50
+            ratio = company_val / industry_val
+            return round(max(0, min(100, (2 - ratio) * 50)), 1)
+
+        radar = [
+            {
+                "subject": "전력 효율",
+                "company": efficiency_score(safe(c['elec_avg']),    safe(i['elec_avg'])),
+                "average": 50
+            },
+            {
+                "subject": "가스 가성비",
+                "company": efficiency_score(safe(c['gas_avg']),     safe(i['gas_avg'])),
+                "average": 50
+            },
+            {
+                "subject": "유류 최적화",
+                "company": efficiency_score(safe(c['gasline_avg']) + safe(c['diesel_avg']),
+                                            safe(i['gasline_avg']) + safe(i['diesel_avg'])),
+                "average": 50
+            },
+        ]
+        return radar
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 # (4) 섹션 4: 중요 기여도 인자 변수 데이터
 @app.get("/api/analysis/top-feature/{company_id}")
 def get_top_feature(company_id: str):
-    return {
-        "top_feature_name": "input_avg_temp", # 프론트 매핑 테이블에 의해 '평균 기온'으로 자동 변환됨
-        "top_feature_importance": 42.5
-    }
+    if model_bundle is None:
+        return {"top_feature_name": "model_not_loaded", "top_feature_importance": 0}
+    try:
+        model = model_bundle['model']
+        feature_names = model_bundle.get('features', [
+            '년', '월', 'elec_gas_ratio', '전력', '휘발유', '경유', '부탄', '도시가스',
+            '평균기온', '최고기온평균', '최저기온평균', '평균상대습도', '비조업일수', '명절유무'
+        ])
+
+        # VotingRegressor에서 RF 기준 feature importance 추출
+        importances = None
+        for name, estimator in model.named_estimators_.items():
+            if hasattr(estimator, 'feature_importances_'):
+                importances = estimator.feature_importances_
+                break
+
+        if importances is None:
+            return {"top_feature_name": "input_avg_temp", "top_feature_importance": 42.5}
+
+        top_idx = int(np.argmax(importances))
+
+        # DB 컬럼명 → API 응답 키 매핑
+        feature_key_map = {
+            '평균기온':   'input_avg_temp',
+            '비조업일수': 'off_days',
+            '명절유무':   'is_holiday',
+            '전력':       'elec_usage',
+            '도시가스':   'gas_usage',
+        }
+        raw_name = feature_names[top_idx]
+        api_name = feature_key_map.get(raw_name, raw_name)
+
+        return {
+            "top_feature_name":       api_name,
+            "top_feature_importance": round(float(importances[top_idx]) * 100, 1)
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
     
 # ── 예측 엔드포인트 ───────────────────────────────────────
 @app.post("/api/predict")

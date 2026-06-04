@@ -48,11 +48,11 @@ function Analysis() {
           isAnomaly: item.is_anomaly === 1
         })));
 
-        // 2. 예측 데이터 배열 결합 (백엔드에서 넘겨주는 input_avg_temp, off_days 가 자연스럽게 포함됨)
+        // 2. 예측 데이터 배열 결합
         setPredictionData([...forecastRes.data.actual, forecastRes.data.connectionPoint, ...forecastRes.data.predict]);
         setRadarData(radarRes.data);
 
-        // 3. 기여도 1위 변수명 매핑 확장 (새로운 학습 변수 한글명 등록)
+        // 3. 기여도 1위 변수명 매핑 확장
         const featureNameMapping = {
           'elec_usage': '전력 사용량', 
           'gasline_usage': '휘발유 사용량', 
@@ -102,32 +102,24 @@ function Analysis() {
         </div>
       </div>
 
-      {/* 섹션 2: 향후 예측 차트 고도화 (우측 보조축 및 기온/휴무일 선 추가) */}
+      {/* 🛠️ 섹션 2: 수정된 6개월 탄소 배출 예측 차트 */}
       <div className="bg-white p-8 rounded-3xl shadow-sm border border-slate-200">
-        <h2 className="text-xl font-bold text-slate-800 mb-2">최근 조업 환경 분석 및 향후 6개월 탄소 배출 예측</h2>
-        <p className="text-xs text-slate-400 mb-6">* 우측 축을 통해 예측된 기온 환경과 휴무 일수 요소를 함께 비교 분석합니다.</p>
+        <h2 className="text-xl font-bold text-slate-800 mb-6">최근 실측 및 향후 6개월 탄소 배출 예측</h2>
         <div className="w-full h-80"> 
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={predictionData}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
               <XAxis dataKey="date" axisLine={false} tickLine={false} />
               
-              {/* 왼쪽 Y축: 탄소 배출량 용 */}
-              <YAxis yAxisId="left" axisLine={false} tickLine={false} />
-              
-              {/* 우측 Y축: 기온 및 휴무일수 공용 보조축 추가 */}
-              <YAxis yAxisId="right" orientation="right" axisLine={false} tickLine={false} />
+              {/* 축을 하나로 통일 */}
+              <YAxis axisLine={false} tickLine={false} />
               
               <Tooltip />
               <Legend verticalAlign="top" align="right" />
               
-              {/* 배출량 라인 (왼쪽 Y축 매핑) */}
-              <Line yAxisId="left" type="monotone" dataKey="actual" stroke="#1e293b" strokeWidth={3} name="실측 배출량" />
-              <Line yAxisId="left" type="monotone" dataKey="predict" stroke="#10b981" strokeWidth={3} strokeDasharray="5 5" name="AI 예측 배출량" />
-              
-              {/* 🚀 새로운 모델 환경변수 예측선 추가 (우측 보조축 매핑) */}
-              <Line yAxisId="right" type="monotone" dataKey="input_avg_temp" stroke="#0284c7" strokeWidth={1.5} dot={false} name="예측 기온 (°C)" />
-              <Line yAxisId="right" type="monotone" dataKey="off_days" stroke="#f59e0b" strokeWidth={1.5} strokeDasharray="3 3" dot={false} name="예측 휴무일수 (일)" />
+              {/* 실측 및 예측 배출량만 깔끔하게 시각화 */}
+              <Line type="monotone" dataKey="actual" stroke="#1e293b" strokeWidth={3} name="실측 배출량" />
+              <Line type="monotone" dataKey="predict" stroke="#10b981" strokeWidth={3} strokeDasharray="5 5" name="AI 예측 배출량" />
             </LineChart>
           </ResponsiveContainer>
         </div>

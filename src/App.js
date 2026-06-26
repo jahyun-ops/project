@@ -6,6 +6,9 @@ import Report from './Report';
 function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
 
+  //업로드한 기업 id 전역 관리 - Dashboard → Analysis로 전달
+  const [companyId, setCompanyId] = useState(null);
+
   return (
     <div className="min-h-screen bg-slate-50 font-sans">
       <nav className="bg-white shadow-sm border-b border-slate-200 sticky top-0 z-50">
@@ -28,8 +31,10 @@ function App() {
       </nav>
 
       <main className="max-w-7xl mx-auto py-10 px-6">
-        {activeTab === 'dashboard' && <Dashboard />}
-        {activeTab === 'analysis' && <Analysis />}
+        {/* 업로드 성공 시 companyId를 App으로 올려받는 콜백 전달 */}
+        {activeTab === 'dashboard' && <Dashboard onUploadSuccess={(id) => setCompanyId(id)} />}
+          {/* Analysis에 companyId props 전달 */}
+        {activeTab === 'analysis' && <Analysis companyId={companyId} />}
         {activeTab === 'report' && <Report />}
       </main>
     </div>

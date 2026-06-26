@@ -15,7 +15,7 @@ from predict import (
     kr_holidays
 )
 
-MODEL_PATH = "../models/ensemble_model.pkl"
+MODEL_PATH = "./models/ensemble_model.pkl"
 
 app = FastAPI()
 

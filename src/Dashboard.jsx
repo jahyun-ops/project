@@ -15,7 +15,8 @@ const WEATHER_STATIONS = [
   // 목록 추가 필요
 ];
 
-function Dashboard() {
+// App.js에서 onUploadSuccess 콜백 props로 받기
+function Dashboard({ onUploadSuccess }) {
   const [isUploading, setIsUploading] = useState(false);
   
   // 1. 기업 정보 및 지역 정보(station_id) 상태 관리
@@ -69,6 +70,11 @@ function Dashboard() {
       alert(`업로드 성공: ${result.message}`);
       setActualData(result.data); 
       setSelectedFile(null);
+
+      //업로드 성공 시 App.js로 companyId 전달
+      if (onUploadSuccess) {
+        onUploadSuccess(companyInfo.id);
+      }
       
     } catch (error) {
       console.error("업로드 실패:", error);

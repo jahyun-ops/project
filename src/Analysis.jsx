@@ -5,7 +5,9 @@ import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, ComposedChart
 } from 'recharts';
 
-function Analysis() {
+function Analysis({companyId}) {
+  //임시 디버깅
+  //console.log("companyId 타입:", typeof companyId, "값:", companyId);
   const [historicalData, setHistoricalData] = useState([]);
   const [predictionData, setPredictionData] = useState([]);
   const [radarData, setRadarData] = useState([]);
@@ -29,9 +31,15 @@ function Analysis() {
 
   useEffect(() => {
     const fetchAnalysisData = async () => {
+
+      if (!companyId) {
+        setError("먼저 데이터 업로드 탭에서 기업 데이터를 업로드해 주세요.");
+        setIsLoading(false);
+        return;
+      }
       try {
         setIsLoading(true);
-        const companyId = 'companyA';
+        //const companyId = 'companyA'; -> 하드코딩 됨 
         const BASE_URL = 'http://127.0.0.1:8000'; // 백엔드 타겟 주소 명시
 
         // 실제 API 호출
@@ -41,6 +49,9 @@ function Analysis() {
           axios.get(`${BASE_URL}/api/analysis/comparison/${companyId}`),
           axios.get(`${BASE_URL}/api/analysis/top-feature/${companyId}`)
         ]);
+        
+        //임시로 코드 확인 
+        //console.log("forecast 응답:", JSON.stringify(forecastRes.data, null, 2));
 
         // 1. 과거 데이터 매핑
         setHistoricalData(historyRes.data.map(item => ({
@@ -78,7 +89,7 @@ function Analysis() {
       }
     };
     fetchAnalysisData();
-  }, []);
+  }, [companyId]);
 
   if (isLoading) return <div className="p-20 text-center text-slate-500">데이터 로딩 중...</div>;
   if (error) return <div className="p-20 text-center text-rose-500 font-bold">{error}</div>;

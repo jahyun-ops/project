@@ -35,14 +35,12 @@ def get_calendar_features(year, month):
 
 def get_station_id_for_company(company_id: str, conn) -> str:
     """
-    기업의 region → Weather_Station JOIN으로 station_id 조회.
-    매핑 없을 경우 기본값 '108'(서울) 반환.
+    station_id 직접 조회
     """
     query = """
-    SELECT ws.station_id
-    FROM Company c
-    JOIN Weather_Station ws ON ws.region = c.region
-    WHERE c.company_id = %s
+    SELECT station_id
+    FROM Company 
+    WHERE company_id = %s
     LIMIT 1
     """
     cursor = conn.cursor()
@@ -71,7 +69,9 @@ def load_training_data_from_db():
         wd.avg_humidity  AS `평균상대습도`
     FROM Company_Usage cu
     JOIN Company c ON c.company_id = cu.company_id
-    JOIN Weather_Station ws ON ws.region = c.region
+    JOIN Weather_Data wd ON wd.station_id = c.station_id
+        AND wd.target_year = cu.target_year
+        AND wd.target_month = cu.target_month
     LEFT JOIN Weather_Data wd
         ON wd.station_id  = ws.station_id
        AND wd.target_year  = cu.target_year

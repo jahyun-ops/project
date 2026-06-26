@@ -49,8 +49,8 @@ function Analysis() {
           isAnomaly: item.is_anomaly === 1
         })));
 
-        // 2. 예측 데이터 배열 결합
-        setPredictionData([...forecastRes.data.actual, forecastRes.data.connectionPoint, ...forecastRes.data.predict]);
+        // 2. 예측 데이터 배열 결합 #spred로 풀어줌
+        setPredictionData([...forecastRes.data.actual, ...forecastRes.data.connectionPoint, ...forecastRes.data.predict]);
         setRadarData(radarRes.data);
 
         // 3. 기여도 1위 변수명 매핑 확장

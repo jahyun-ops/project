@@ -93,8 +93,6 @@ async def upload_usage_csv(
     processed_data = []
     return_data = [] # 프론트엔드(React) 대시보드로 즉시 반환할 데이터 리스트
     
-    conn=mysql.connector.connect(**DB_CONFIG)
-    cursor =conn.cursor()
     try:
         # 4. 기업 정보 처리
         conn = mysql.connector.connect(**DB_CONFIG)
@@ -102,8 +100,8 @@ async def upload_usage_csv(
         
         # 기업이 없으면 삽입, 있으면 정보 업데이트 
         company_sql = """
-        INSERT INTO Company (company_id, company_name, industry_code)
-        VALUES (%s, %s, %s)
+        INSERT INTO Company (company_id, company_name, industry_code, station_id)
+        VALUES (%s, %s, %s, %s)
         ON DUPLICATE KEY UPDATE 
         company_name = VALUES(company_name), 
         industry_code = VALUES(industry_code)
@@ -154,7 +152,7 @@ async def upload_usage_csv(
         INSERT INTO Company_Usage 
         (company_id, target_year, target_month, 
          elec_usage, gasline_usage, diesel_usage, butane_usage, gas_usage, total_emission)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON DUPLICATE KEY UPDATE 
         elec_usage = VALUES(elec_usage), 
         gasline_usage = VALUES(gasline_usage), 

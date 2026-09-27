@@ -1,234 +1,191 @@
-# predict.py
-import pandas as pd
+# -*- coding: utf-8 -*-
+"""dataset.csv 전용 XGBoost Recursive H1~H3 예측 모듈."""
+from pathlib import Path
 import numpy as np
-import holidays
-from datetime import date
-import mysql.connector
+import pandas as pd
 
-DB_CONFIG = {
-    'host': 'localhost',
-    'user': 'root',
-    'password': '2003',
-    'database': 'EcoDB'
-}
-
-# ==========================================
-# 1. 공휴일 정의
-kr_holidays = holidays.KR(years=range(2020, 2027))
-for yr in range(2020, 2027):
-    kr_holidays.append({date(yr, 5, 1): "Labour Day"})
+APP_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = APP_DIR.parent.parent
+DATA_PATH = PROJECT_DIR / "data" / "dataset.csv"
+HORIZONS = [1, 2, 3]
+ENERGY_COLS = ['도시가스', '전력', '휘발유', '경유', '열']
+WEATHER_COLS = ['평균기온', '최고기온평균', '최저기온평균', '평균상대습도']
+ENERGY_LAGS = [1, 2, 3]
+Y_LAGS = [0, 1, 2, 3]
+ROLLOUT_EXTRA_Y_LAGS = [7, 8]
+TARGET = '온실가스배출량'
+GROUP_COL = 'company_id'
+MAX_H = 3
 
 
-def get_calendar_features(year, month):
-    start_date = date(year, month, 1)
-    end_date = (pd.to_datetime(start_date) + pd.offsets.MonthEnd(1)).date()
-    days_in_month = pd.date_range(start_date, end_date)
-    total_off_days = sum(
-        1 for d in days_in_month if d.weekday() >= 5 or d in kr_holidays
-    )
-    is_major_holiday = 1 if any(
-        kr_holidays.get(d) and any(
-            key in kr_holidays.get(d) for key in ['Lunar New Year', 'Chuseok']
-        ) for d in days_in_month
-    ) else 0
-    return total_off_days, is_major_holiday
+def load_dataset(path=DATA_PATH):
+    df = pd.read_csv(path, encoding='utf-8-sig')
+    return clean_base_data(df)
 
-def get_station_id_for_company(company_id: str, conn) -> str:
-    """
-    station_id 직접 조회
-    """
-    query = """
-    SELECT station_id
-    FROM Company 
-    WHERE company_id = %s
-    LIMIT 1
-    """
-    cursor = conn.cursor()
-    cursor.execute(query, (company_id,))
-    row = cursor.fetchone()
-    cursor.close()
-    return row[0] if row else '108'
 
-# ==========================================
-# 2. DB 데이터 로드
-def load_training_data_from_db():
-    conn = mysql.connector.connect(**DB_CONFIG)
-    query = """
-    SELECT
-        cu.target_year   AS `년`,
-        cu.target_month  AS `월`,
-        cu.elec_usage    AS `전력`,
-        cu.gasline_usage AS `휘발유`,
-        cu.diesel_usage  AS `경유`,
-        cu.butane_usage  AS `부탄`,
-        cu.gas_usage     AS `도시가스`,
-        cu.total_emission AS `총 온실가스 배출량`,
-        wd.avg_temp      AS `평균기온`,
-        wd.avg_max_temp  AS `최고기온평균`,
-        wd.avg_min_temp  AS `최저기온평균`,
-        wd.avg_humidity  AS `평균상대습도`
-    FROM Company_Usage cu
-    JOIN Company c ON c.company_id = cu.company_id
-    JOIN Weather_Data wd ON wd.station_id = c.station_id
-        AND wd.target_year = cu.target_year
-        AND wd.target_month = cu.target_month
-    LEFT JOIN Weather_Data wd
-        ON wd.station_id  = ws.station_id
-       AND wd.target_year  = cu.target_year
-       AND wd.target_month = cu.target_month
-    """
-    df = pd.read_sql(query, conn)
-    conn.close()
+def clean_base_data(df):
+    df = df.copy()
+    df.columns = df.columns.str.strip()
+    required = ['기업명', '년', '월', TARGET] + ENERGY_COLS + WEATHER_COLS
+    missing = [c for c in required if c not in df.columns]
+    if missing:
+        raise ValueError(f'CSV에 필요한 컬럼이 없습니다: {missing}')
+    df[GROUP_COL] = df['기업명'].astype(str).str.strip()
+    df['date'] = pd.to_datetime(dict(year=pd.to_numeric(df['년']), month=pd.to_numeric(df['월']), day=1))
+    numeric = ENERGY_COLS + [TARGET] + WEATHER_COLS
+    for c in numeric:
+        df[c] = pd.to_numeric(df[c], errors='coerce')
+    for c in WEATHER_COLS:
+        df[c] = df[c].fillna(df.groupby('월')[c].transform('mean')).fillna(df[c].mean())
+    return df.sort_values([GROUP_COL, 'date']).reset_index(drop=True)
 
-    # 파생 변수 생성
-    df['elec_gas_ratio'] = df['전력'] / (df['도시가스'] + 1e-9)
 
-    # 기상 결측치 처리
-    for col in ['평균기온', '최고기온평균', '최저기온평균', '평균상대습도']:
-        df[col] = df[col].fillna(df[col].mean())
+def load_company_history(company_id, df=None):
+    if df is None:
+        df = load_dataset()
+    out = df[df[GROUP_COL] == str(company_id)].copy()
+    return out.sort_values('date').reset_index(drop=True)
 
-    # 달력 피처 추가
-    calendar_res = [
-        get_calendar_features(int(y), int(m))
-        for y, m in zip(df['년'], df['월'])
-    ]
-    df['비조업일수'] = [r[0] for r in calendar_res]
-    df['명절유무']   = [r[1] for r in calendar_res]
 
+def _lookup(df, col, offset):
+    key = pd.MultiIndex.from_arrays([df[GROUP_COL], df['date']])
+    s = pd.Series(df[col].values, index=key)
+    s = s[~s.index.duplicated(keep='first')]
+    dates = df['date'] + pd.DateOffset(months=int(offset))
+    target_key = pd.MultiIndex.from_arrays([df[GROUP_COL], dates])
+    return s.reindex(target_key).values
+
+
+def common_feature_cols():
+    cols = ['월']
+    for c in ENERGY_COLS:
+        cols += [c] + [f'{c}_lag{l}' for l in ENERGY_LAGS]
+    cols += [f'y_log_lag{l}' for l in Y_LAGS]
+    cols += [f'y_log_작년동월_h{h}' for h in HORIZONS]
+    cols += [f'{c}_h{h}' for h in HORIZONS for c in WEATHER_COLS]
+    return cols
+
+
+def engineer_training_features(df):
+    df = df.copy()
+    df['y_log'] = np.log1p(df[TARGET].clip(lower=0))
+    for c in ENERGY_COLS:
+        for lag in ENERGY_LAGS:
+            df[f'{c}_lag{lag}'] = _lookup(df, c, -lag)
+    for lag in Y_LAGS:
+        df[f'y_log_lag{lag}'] = df['y_log'] if lag == 0 else _lookup(df, 'y_log', -lag)
+    for h in HORIZONS:
+        df[f'y_log_작년동월_h{h}'] = _lookup(df, 'y_log', h - 12)
+        df[f'y_log_h{h}'] = _lookup(df, 'y_log', h)
+        for c in WEATHER_COLS:
+            df[f'{c}_h{h}'] = _lookup(df, c, h)
+    for lag in ROLLOUT_EXTRA_Y_LAGS:
+        df[f'y_log_lag{lag}'] = _lookup(df, 'y_log', -lag)
     return df
 
-# ==========================================
-# 3. 미래 6개월 예측  ← future_df 함께 반환하도록 수정
-def predict_next_6_months(model, last_df, feature_defaults, company_id="COMPANY_01"):
-    last_row = last_df.sort_values(by=['년', '월']).iloc[-1]
 
-    conn = mysql.connector.connect(**DB_CONFIG)
-    
-    # 기업 region 기반으로 station_id 조회
-    station_id = get_station_id_for_company(company_id, conn)
+def build_recursive_training_dataset(df):
+    data = engineer_training_features(df)
+    features = common_feature_cols()
+    needed = features + ['y_log_h1'] + [f'y_log_lag{l}' for l in ROLLOUT_EXTRA_Y_LAGS]
+    data = data.dropna(subset=needed).reset_index(drop=True)
+    return data, features
 
-    # 해당 관측소의 월별 평균 기상 데이터 (과거 전체 평균)
-    query_future_weather = """
-    SELECT
-        target_month  AS `월`,
-        AVG(avg_temp)      AS `평균기온`,
-        AVG(avg_max_temp)  AS `최고기온평균`,
-        AVG(avg_min_temp)  AS `최저기온평균`,
-        AVG(avg_humidity)  AS `평균상대습도`
-    FROM Weather_Data
-    WHERE station_id = %s
-    GROUP BY target_month
-    ORDER BY target_month
-    """
-    monthly_weather = pd.read_sql(query_future_weather, conn, params=(station_id,))
-    conn.close()
 
-    current_yr = int(last_row['년'])
-    current_mh = int(last_row['월'])
-    future_rows = []
+def monthly_weather_proxy(all_data, future_dates, weather_defaults):
+    monthly = all_data.groupby('월')[WEATHER_COLS].mean()
+    result = {}
+    for h, dt in enumerate(future_dates, 1):
+        result[h] = {}
+        for c in WEATHER_COLS:
+            value = monthly.loc[dt.month, c] if dt.month in monthly.index else weather_defaults.get(c, 0.0)
+            result[h][c] = float(value)
+    return result
 
-    for _ in range(6):
-        current_mh += 1
-        if current_mh > 12:
-            current_mh = 1
-            current_yr += 1
 
-        off_days, is_holiday = get_calendar_features(current_yr, current_mh)
+def _history_value(hist, date, col):
+    rows = hist.loc[hist['date'] == pd.Timestamp(date), col]
+    if rows.empty:
+        raise ValueError(f'필요한 연속 과거값이 없습니다: {pd.Timestamp(date):%Y-%m}, {col}')
+    return float(rows.iloc[-1])
 
-        w_match = monthly_weather[monthly_weather['월'] == current_mh]
-        if w_match.empty:
-            # 기상 데이터 없을 경우 feature_defaults에서 대체
-            w_info = {
-                '평균기온':     feature_defaults.get('평균기온', 13.0),
-                '최고기온평균': feature_defaults.get('최고기온평균', 18.0),
-                '최저기온평균': feature_defaults.get('최저기온평균', 8.0),
-                '평균상대습도': feature_defaults.get('평균상대습도', 65.0),
-            }
-        else:
-            w_info = w_match.iloc[0]
 
-        future_rows.append({
-            'company_id':    company_id,
-            '년':            current_yr,
-            '월':            current_mh,
-            'elec_gas_ratio': last_row['elec_gas_ratio'],
-            '전력':          last_row['전력'],
-            '휘발유':        last_row['휘발유'],
-            '경유':          last_row['경유'],
-            '부탄':          last_row['부탄'],
-            '도시가스':      last_row['도시가스'],
-            '평균기온':      w_info['평균기온'],
-            '최고기온평균':  w_info['최고기온평균'],
-            '최저기온평균':  w_info['최저기온평균'],
-            '평균상대습도':  w_info['평균상대습도'],
-            '비조업일수':    off_days,
-            '명절유무':      is_holiday,
-        })
+def _prepare_base_row(history, future_weather):
+    history = history.sort_values('date').copy()
+    if len(history) < 12:
+        raise ValueError('Recursive H1~H3 예측에는 최소 12개월의 연속 과거 데이터가 필요합니다.')
+    t = history.iloc[-1]
+    tdate = pd.Timestamp(t['date'])
+    row = {'date': tdate, '월': int(t['월'])}
+    for c in ENERGY_COLS:
+        row[c] = float(t[c])
+        for lag in ENERGY_LAGS:
+            row[f'{c}_lag{lag}'] = _history_value(history, tdate-pd.DateOffset(months=lag), c)
+    for lag in sorted(set(Y_LAGS + ROLLOUT_EXTRA_Y_LAGS)):
+        v = float(t[TARGET]) if lag == 0 else _history_value(history, tdate-pd.DateOffset(months=lag), TARGET)
+        row[f'y_log_lag{lag}'] = np.log1p(max(v, 0.0))
+    for h in HORIZONS:
+        v = _history_value(history, tdate+pd.DateOffset(months=h-12), TARGET)
+        row[f'y_log_작년동월_h{h}'] = np.log1p(max(v, 0.0))
+        for c in WEATHER_COLS:
+            row[f'{c}_h{h}'] = future_weather[h][c]
+    return pd.DataFrame([row])
 
-    future_df = pd.DataFrame(future_rows)
 
-    features = [
-        '년', '월', 'elec_gas_ratio', '전력', '휘발유', '경유', '부탄', '도시가스',
-        '평균기온', '최고기온평균', '최저기온평균', '평균상대습도', '비조업일수', '명절유무'
-    ]
-    future_df['pred_emission'] = model.predict(future_df[features])
+def _y_at(base, offset, pred_log_by_h):
+    if offset > 0:
+        return pred_log_by_h[offset]
+    lag = -offset
+    key = f'y_log_lag{lag}'
+    if key in base.columns:
+        return base[key].values
+    if 9 <= lag <= 11:
+        return base[f'y_log_작년동월_h{12-lag}'].values
+    raise KeyError(f'롤아웃에 필요한 y lag{lag}가 없습니다.')
 
-    pred_df = future_df[[
-        'company_id', '년', '월', 'pred_emission',
-        '전력', '도시가스', '평균기온', '비조업일수', '명절유무'
-    ]].rename(columns={
-        '전력':       'input_elec',
-        '도시가스':   'input_gas',
-        '평균기온':   'input_avg_temp',
-        '비조업일수': 'off_days',
-        '명절유무':   'is_holiday',
-    })
 
-    return pred_df, future_df
-# ==========================================
-# 4. DB 저장
-def save_predictions_to_db(pred_df, model_version="v1.0"):
-    if pred_df.empty:
-        return
-    try:
-        conn   = mysql.connector.connect(**DB_CONFIG)
-        cursor = conn.cursor()
+def _energy_at(base, col, offset):
+    if offset >= 0:
+        return base[col].values  # 미래 에너지는 최신값 유지(persistence)
+    return base[f'{col}_lag{-offset}'].values
 
-        insert_query = """
-        INSERT INTO prediction_result
-            (company_id, predict_year, predict_month, pred_emission,
-             input_elec, input_gas, input_avg_temp, off_days, is_holiday, model_version)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        ON DUPLICATE KEY UPDATE
-            pred_emission  = VALUES(pred_emission),
-            input_elec     = VALUES(input_elec),
-            input_gas      = VALUES(input_gas),
-            input_avg_temp = VALUES(input_avg_temp),
-            model_version  = VALUES(model_version),
-            created_at     = NOW();
-        """
-        data_to_db = [
-            (
-                str(row['company_id']),
-                int(row['년']),
-                int(row['월']),
-                float(row['pred_emission']),
-                float(row['input_elec']),
-                float(row['input_gas']),
-                float(row['input_avg_temp']),
-                int(row['off_days']),
-                int(row['is_holiday']),
-                model_version,
-            )
-            for _, row in pred_df.iterrows()
-        ]
-        cursor.executemany(insert_query, data_to_db)
-        conn.commit()
-        print(f"[성공] {len(data_to_db)}건 prediction_result 저장 완료")
 
-    except Exception as e:
-        print(f"DB 저장 오류: {e}")
-    finally:
-        if 'conn' in locals() and conn.is_connected():
-            cursor.close()
-            conn.close()
+def build_recursive_step_input(base, h, pred_log_by_h, features):
+    k = h - 1
+    X = pd.DataFrame(index=base.index)
+    X['월'] = (base['date'] + pd.DateOffset(months=k)).dt.month.values
+    for c in ENERGY_COLS:
+        X[c] = _energy_at(base, c, k)
+        for lag in ENERGY_LAGS:
+            X[f'{c}_lag{lag}'] = _energy_at(base, c, k-lag)
+    for lag in Y_LAGS:
+        X[f'y_log_lag{lag}'] = _y_at(base, k-lag, pred_log_by_h)
+    for m in HORIZONS:
+        X[f'y_log_작년동월_h{m}'] = _y_at(base, k+m-12, pred_log_by_h)
+    for m in HORIZONS:
+        original_h = k + m
+        for c in WEATHER_COLS:
+            src = f'{c}_h{original_h}'
+            X[f'{c}_h{m}'] = base[src].values if src in base.columns else base[f'{c}_h{MAX_H}'].values
+    return X[features]
+
+
+def predict_next_3_months(model_bundle, history, all_data):
+    model, features = model_bundle['model'], model_bundle['features']
+    defaults = model_bundle.get('weather_defaults', {})
+    last = history.sort_values('date').iloc[-1]
+    last_date = pd.Timestamp(last['date'])
+    future_dates = [last_date + pd.DateOffset(months=h) for h in HORIZONS]
+    future_weather = monthly_weather_proxy(all_data, future_dates, defaults)
+    base = _prepare_base_row(history, future_weather)
+    pred_log = {}
+    for h in HORIZONS:
+        X = build_recursive_step_input(base, h, pred_log, features)
+        pred_log[h] = np.asarray(model.predict(X), dtype=float)
+    return pd.DataFrame([{
+        'company_id': str(last[GROUP_COL]), '년': int(dt.year), '월': int(dt.month), 'horizon': h,
+        'pred_emission': float(max(np.expm1(pred_log[h][0]), 0.0)),
+        'input_elec': float(last['전력']), 'input_gas': float(last['도시가스']),
+        'input_avg_temp': float(future_weather[h]['평균기온']),
+        'off_days': 0, 'is_holiday': 0, 'weather_source': 'dataset_monthly_climatology_proxy'
+    } for h, dt in zip(HORIZONS, future_dates)])

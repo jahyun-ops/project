@@ -54,23 +54,46 @@ def companies():
 def stations():
     return {'stations':repo.all_stations()}
 
+@app.get('/api/stations/resolve')
+def resolve_station(region: str):
+    """Resolve a same-region representative weather station from the DB."""
+    return repo.resolve_region_station(region)
+
 @app.post('/upload-usage')
 async def upload_usage(
         company_id:str=Form(...), company_name:str=Form(...),
-        industry_code:str=Form(''), station_id:int=Form(...),file:UploadFile=File(...)):
-    if not company_id.strip() or not company_name.strip() or station_id<=0:
-        raise HTTPException(422,'기업 ID, 기업명, 지역은 필수입니다.')
+        industry_code:str=Form(''), region:str=Form(''),
+        station_id:int|None=Form(None), file:UploadFile=File(...)):
+    if not company_id.strip() or not company_name.strip():
+        raise HTTPException(422,'기업 ID와 기업명은 필수입니다.')
+    # 신규 프론트에서는 지역만 제출하고 관측소는 서버에서 선택합니다.
+    # 예전 Swagger/클라이언트 요청은 station_id만 보내도 계속 지원합니다.
+    if region.strip():
+        resolved = repo.resolve_region_station(region)
+        station_id = resolved['station_id']
+        region = resolved['region']
+    elif station_id is not None and station_id > 0:
+        resolved = {'station_id': station_id, 'station_name': None,
+                    'region': None, 'selection_method': 'legacy_station_id'}
+    else:
+        raise HTTPException(422, '지역은 필수입니다.')
     if len(company_name.strip()) > 200:
         raise HTTPException(422, '기업명은 200자 이하여야 합니다.')
     if not file.filename or not file.filename.lower().endswith('.csv'):
         raise HTTPException(422, 'CSV 파일만 업로드할 수 있습니다.')
     raw=await file.read(5*1024*1024+1)
     rows=svc.parse_usage_csv(raw)
-    cid=repo.store_upload(company_id.strip(),company_name.strip(),industry_code.strip(),station_id,rows)
+    upload_args=(company_id.strip(), company_name.strip(), industry_code.strip(), station_id, rows)
+    if region:
+        cid=repo.store_upload(*upload_args, region=region)
+    else:
+        cid=repo.store_upload(*upload_args)  # 기존 station_id만 보내던 요청과 호환
     _,all_rows=repo.company_history(cid)
     req=svc.required_history(all_rows)
     result={'message':f'{len(rows)}개월 업로드 완료', 'company_id':cid,
-            'external_company_id':company_id.strip(), 'data':rows,
+            'external_company_id':company_id.strip(),
+            'region':resolved['region'], 'station_id':station_id,
+            'station_name':resolved['station_name'], 'data':rows,
             'ready':req['ready'],'requirements':req,'forecast':None}
     if req['ready']:
         result['forecast']=make_prediction(cid)
@@ -116,6 +139,17 @@ def analysis_forecast(company_id:int):
 def analysis_comparison(company_id:int):
     _,history=repo.company_history(company_id)
     return svc.comparison_history(history)
+
+@app.get('/api/analysis/energy-insights/{company_id}')
+def analysis_energy_insights(company_id: int):
+    """Individual H1 model explanation + observed per-energy usage change."""
+    _, history = repo.company_history(company_id)
+    run = repo.latest_forecast(company_id)
+    return {
+        'emission_prediction_driver': svc.company_energy_shap_h1(model(), run),
+        'largest_usage_change': svc.largest_energy_usage_change(history),
+    }
+
 
 @app.get('/api/analysis/top-feature/{company_id}')
 def analysis_top_feature(company_id:int):

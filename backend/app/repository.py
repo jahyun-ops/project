@@ -19,6 +19,77 @@ STATION_REGIONS = {
 }
 
 
+# 이전 프론트(광역 시·도 입력)를 위한 호환용 지역별 대표 관측소 목록입니다.
+# 새로운 프론트에서는 weather_monthly의 실제 관측소명을 직접 선택합니다.
+# 사업장 좌표가 없어 최단거리 관측소 판별은 하지 않습니다.
+REGION_STATION_PREFERENCES = {
+    '서울특별시': (108,),
+    '부산광역시': (159, 296),
+    '대구광역시': (143,),
+    '인천광역시': (112, 201),
+    '광주광역시': (156,),
+    '대전광역시': (133,),
+    '울산광역시': (152,),
+    '세종특별자치시': (239,),
+    '경기도': (119, 202, 203, 98, 99),
+    '강원특별자치도': (101, 105, 114, 90, 93),
+    '충청북도': (131, 127, 221, 226),
+    '충청남도': (129, 232, 177, 235, 236),
+    '전북특별자치도': (146, 140, 243, 245, 247),
+    '전라남도': (165, 168, 174, 170, 258),
+    '경상북도': (136, 138, 137, 271, 273),
+    '경상남도': (155, 192, 162, 255, 253),
+    '제주특별자치도': (184, 189, 188, 185),
+}
+
+
+def resolve_region_station(region: str) -> dict:
+    """DB 관측소명(서울·수원·춘천 등)을 관측소 ID로 변환합니다.
+
+    이전 버전의 광역 시·도 요청도 지원합니다. 실제 최단거리 검색은 아닙니다.
+    """
+    region = (region or '').strip()
+    if not region:
+        raise HTTPException(422, '지역을 선택하세요.')
+
+    candidates = REGION_STATION_PREFERENCES.get(region)
+    with connection() as con:
+        cur = con.cursor(dictionary=True)
+        try:
+            if candidates:
+                # 구버전 클라이언트의 광역 시·도 지역값을 계속 지원합니다.
+                cur.execute('''SELECT station_id, MAX(station_name) AS station_name,
+                                      COUNT(*) AS months
+                               FROM weather_monthly WHERE station_id IN (%s)
+                               GROUP BY station_id'''
+                            % ','.join(['%s'] * len(candidates)), candidates)
+                found = {int(r['station_id']): r for r in cur.fetchall()}
+            else:
+                # /stations 목록과 동일한 station_name 및 전체 관측월 수로 조회합니다.
+                cur.execute('''SELECT station_id, MAX(station_name) AS station_name,
+                                      COUNT(*) AS months
+                               FROM weather_monthly
+                               GROUP BY station_id
+                               HAVING MAX(station_name) = %s AND COUNT(*) >= 12
+                               ORDER BY months DESC, station_id
+                               LIMIT 1''', (region,))
+                row = cur.fetchone()
+                if row:
+                    return {'region': region, 'station_id': int(row['station_id']),
+                            'station_name': row['station_name'], 'months': int(row['months']),
+                            'selection_method': 'weather_station_name'}
+        finally:
+            cur.close()
+
+    if candidates:
+        for station_id in candidates:
+            r = found.get(station_id)
+            if r and int(r['months']) >= 12:
+                return {'region': region, 'station_id': station_id,
+                        'station_name': r['station_name'], 'months': int(r['months']),
+                        'selection_method': 'regional_representative_station'}
+    raise HTTPException(422, f'선택한 지역({region})에 월별 기상 자료가 12개월 이상인 관측소가 없습니다.')
+
 def iso(v):
     if isinstance(v, (date, datetime)):
         return v.strftime('%Y-%m')
@@ -43,7 +114,7 @@ def station_region(cur, station_id: int) -> str:
 
 
 def store_upload(external_id: str, name: str, industry: str,
-                 station: int, rows: list[dict]):
+                 station: int, rows: list[dict], region: str | None = None):
     """Atomically upsert a service company and both monthly tables.
 
     Existing training/demo companies are never overwritten. company_name is the
@@ -52,7 +123,8 @@ def store_upload(external_id: str, name: str, industry: str,
     with connection() as con:
         cur = con.cursor(dictionary=True)
         try:
-            region = station_region(cur, station)
+            explicit_region = bool((region or '').strip())
+            region = (region or '').strip() or station_region(cur, station)
             cur.execute('''SELECT company_id,company_name,region,station_id,data_purpose
                            FROM companies WHERE company_name=%s FOR UPDATE''', (name,))
             existing = cur.fetchone()
@@ -62,6 +134,9 @@ def store_upload(external_id: str, name: str, industry: str,
                 if int(existing['station_id'] or 0) != station:
                     raise HTTPException(409, '같은 기업명에 다른 관측소가 등록되어 있습니다.')
                 cid = int(existing['company_id'])
+                # 같은 관측소의 기존 서비스 기업이면 신규 광역 시·도 값을 갱신합니다.
+                if explicit_region and region != existing.get('region'):
+                    cur.execute('UPDATE companies SET region=%s WHERE company_id=%s', (region, cid))
             else:
                 cur.execute('''INSERT INTO companies
                     (company_name,region,station_id,data_purpose)

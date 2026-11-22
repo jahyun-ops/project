@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { api, ApiError } from './api';
+import { api } from './api';
 import { readCsvFile, parseUsageCsv, toUtf8File, downloadTemplate, REQUIRED_HEADERS } from './csv';
 import {
-  ENERGY_SOURCES, HISTORY_MONTHS, FORECAST_HORIZON, INDUSTRIES, REGIONS,
+  ENERGY_SOURCES, HISTORY_MONTHS, FORECAST_HORIZON, INDUSTRIES,
   addMonths, fmtNum, longYm, shortYm,
 } from './constants';
 import { PageHeader, Spinner, ArrowIcon, CheckIcon, ErrorNote } from './ui';
@@ -40,7 +40,7 @@ const SectionTitle = ({ no, title, desc, right }) => (
   </div>
 );
 
-const EMPTY_FORM = { company_name: '', industry_code: '', region: '', station_id: '' };
+const EMPTY_FORM = { company_name: '', industry_code: '', region: '' };
 
 // 예측 실행 시 내부적으로 진행되는 API 순서
 const RUN_STEPS = [
@@ -51,8 +51,11 @@ const RUN_STEPS = [
 ];
 
 function Dashboard({ company, forecast, onCompanyChange, onForecast, onGoTo }) {
-  const [stations, setStations] = useState([]);
+  const [autoStation, setAutoStation] = useState(null);
   const [stationError, setStationError] = useState(null);
+  const [regions, setRegions] = useState([]);
+  const [regionsLoading, setRegionsLoading] = useState(true);
+  const [regionsError, setRegionsError] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [csv, setCsv] = useState(null); // { fileName, encoding, text, parsed, readError }
   const [dragOver, setDragOver] = useState(false);
@@ -62,16 +65,35 @@ function Dashboard({ company, forecast, onCompanyChange, onForecast, onGoTo }) {
   const [stage, setStage] = useState(null);        // 지금 진행 중인 단계 key
   const [doneStages, setDoneStages] = useState([]); // 끝난 단계 key 목록
   const [runError, setRunError] = useState(null);
-  // 중간에 실패한 뒤 다시 실행할 때 기업을 중복 등록하지 않기 위해 기억
-  const [created, setCreated] = useState(null);     // { formKey, company }
-  const [uploadedKey, setUploadedKey] = useState(null);
 
-  const loadStations = () => {
+  // 현재 EcoDB의 weather_monthly에 들어 있는 관측소 명칭을 지역 선택지로 표시합니다.
+  // 새 관측소를 DB에 추가하면 프론트 코드를 수정하지 않아도 목록이 갱신됩니다.
+  useEffect(() => {
+    let active = true;
+    api.getStations()
+      .then((data) => {
+        if (!active) return;
+        setRegions(data);
+        if (!data.length) setRegionsError(new Error('월별 기상정보가 12개월 이상인 관측소가 없습니다.'));
+      })
+      .catch((error) => { if (active) setRegionsError(error); })
+      .finally(() => { if (active) setRegionsLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  // 선택한 관측소 명칭으로 관측소 ID를 조회합니다.
+  // 이전 선택의 비동기 응답이 새 선택을 덮어쓰지 않도록 요청을 취소 처리합니다.
+  useEffect(() => {
+    let active = true;
+    setAutoStation(null);
     setStationError(null);
-    api.getStations().then(setStations).catch(setStationError);
-  };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(loadStations, []);
+    if (form.region) {
+      api.getStationForRegion(form.region)
+        .then((station) => { if (active) setAutoStation(station); })
+        .catch((error) => { if (active) setStationError(error); });
+    }
+    return () => { active = false; };
+  }, [form.region]);
 
   const handleFile = async (file) => {
     if (!file) return;
@@ -92,11 +114,15 @@ function Dashboard({ company, forecast, onCompanyChange, onForecast, onGoTo }) {
   const parsed = csv && csv.parsed;
   const baseMonth = parsed && parsed.lastMonth; // 기준월 = CSV의 가장 최근 월
   const missingFields = [
-    ['company_name', '기업명'], ['industry_code', '업종'], ['region', '지역'], ['station_id', '기상관측소'],
+    ['company_name', '기업명'], ['industry_code', '업종'], ['region', '지역'],
   ].filter(([k]) => !String(form[k]).trim()).map(([, label]) => label);
   const csvOk = parsed && !parsed.errors.length && parsed.rows.length > 0;
   const historyOk = csvOk && parsed.recentStreak >= HISTORY_MONTHS;
-  const canRun = !running && !missingFields.length && historyOk;
+  const selectedRegion = regions.find((r) => r.station_name === form.region);
+  const stationReady = !!autoStation && !!selectedRegion &&
+    autoStation.region === form.region &&
+    Number(autoStation.station_id) === selectedRegion.station_id;
+  const canRun = !running && !missingFields.length && stationReady && historyOk;
 
   const checklist = [
     { ok: !missingFields.length, label: missingFields.length ? `기업 정보 입력 (${missingFields.join(', ')})` : '기업 정보 입력' },
@@ -109,85 +135,27 @@ function Dashboard({ company, forecast, onCompanyChange, onForecast, onGoTo }) {
     },
   ];
 
-  // ---------- 예측 실행: 기업 등록 → 업로드 → 확인 → 예측 → 분석 페이지 ----------
+  // ---------- 현재 백엔드: CSV 업로드와 H1~H3 예측을 한 번에 실행 ----------
   const handleRun = async () => {
-    const formKey = JSON.stringify({ ...form, company_name: form.company_name.trim() });
-    const fileKey = `${formKey}|${csv.fileName}|${csv.text.length}`;
+    if (!canRun) return;
     setRunning(true);
     setRunError(null);
     setDoneStages([]);
-    const done = [];
-    const mark = (k) => { done.push(k); setDoneStages([...done]); };
+    setStage('company');
 
     try {
-      // 1) 기업 등록 (같은 입력으로 이미 등록했으면 재사용)
-      setStage('company');
-      let c = created && created.formKey === formKey ? created.company : null;
-      if (!c) {
-        c = await api.createCompany(JSON.parse(formKey));
-        setCreated({ formKey, company: c });
-      }
-      mark('company');
-
-      // 2) 사용량 업로드 (같은 파일을 이미 올렸으면 건너뜀)
-      setStage('upload');
-      if (uploadedKey !== fileKey) {
-        await api.uploadUsage(c.company_id, toUtf8File(csv.text, csv.fileName));
-        setUploadedKey(fileKey);
-      }
-      mark('upload');
-
-      // 3) 예측 가능 여부 확인
-      setStage('readiness');
-      const ready = await api.getReadiness(c.company_id, baseMonth);
-      if (!ready.ready) {
-        const issues = ready.issues || [];
-        const missing = issues.flatMap((i) => (typeof i === 'object' && i.missing_months) || []);
-        throw new ApiError({
-          status: 400,
-          code: 'NOT_READY',
-          message: issues.map((i) => (typeof i === 'string' ? i : i.message)).filter(Boolean).join(' ')
-            || '예측에 필요한 데이터가 부족합니다.',
-          details: missing.length ? { missing_months: missing } : null,
-        });
-      setIsUploading(true);
-      
-      const response = await fetch('http://127.0.0.1:8000/upload-usage', { //포트번호 8000번 주소 일치 처리
-        method: 'POST',
-        body: formData 
-      });
-
-      if (!response.ok) throw new Error("서버 응답 에러");
-
-      const result = await response.json();
-      alert(`업로드 성공: ${result.message}`);
-      setActualData(result.data); 
-      setSelectedFile(null);
-
-      //업로드 성공 시 App.js로 companyId 전달
-      if (onUploadSuccess) {
-        if (result.ready) {
-          onUploadSuccess(result.company_id);
-        }
-      }
-      mark('readiness');
-
-      // 4) 예측
-      setStage('forecast');
-      const f = await api.createForecast(c.company_id, baseMonth);
-      mark('forecast');
-
-      // 완료 → 분석 페이지로 이동
-      onCompanyChange(c);
-      onForecast(f);
+      const result = await api.uploadAndPredict(form, toUtf8File(csv.text, csv.fileName), setStage);
+      setDoneStages(RUN_STEPS.map(s => s.key));
+      onCompanyChange(result.company);
+      onForecast(result.forecast);
       setForm(EMPTY_FORM);
       setCsv(null);
-      setCreated(null);
-      setUploadedKey(null);
       onGoTo('analysis');
     } catch (e) {
       setRunError(e);
+    } finally {
       setRunning(false);
+      setStage(null);
     }
   };
 
@@ -198,7 +166,7 @@ function Dashboard({ company, forecast, onCompanyChange, onForecast, onGoTo }) {
       <PageHeader
         step="Step 01"
         title="데이터 입력 및 예측"
-        desc={`새 기업의 정보와 월별 에너지 사용량을 입력하면, 가장 최근 달을 기준으로 향후 ${FORECAST_HORIZON}개월의 온실가스 배출량을 예측합니다.`}
+        desc={`새 기업의 정보와 월별 에너지 사용량과 실제 배출량을 입력하면, 가장 최근 달을 기준으로 향후 ${FORECAST_HORIZON}개월의 온실가스 배출량을 예측합니다.`}
       />
 
       {/* 이전 예측이 있으면 바로가기 */}
@@ -220,7 +188,8 @@ function Dashboard({ company, forecast, onCompanyChange, onForecast, onGoTo }) {
         <div className="px-6 sm:px-8 pt-7 pb-8">
           <SectionTitle no="A" title="기업 정보" desc="예측할 새 기업을 등록합니다." />
 
-          {stationError && <div className="mb-5"><ErrorNote error={stationError} onRetry={loadStations} /></div>}
+          {regionsError && <div className="mb-5"><ErrorNote error={regionsError} /></div>}
+          {stationError && <div className="mb-5"><ErrorNote error={stationError} /></div>}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <Field label="기업명" htmlFor="company_name">
@@ -239,19 +208,24 @@ function Dashboard({ company, forecast, onCompanyChange, onForecast, onGoTo }) {
                 {INDUSTRIES.map((i) => <option key={i.code} value={i.code}>{i.code} · {i.name}</option>)}
               </SelectBox>
             </Field>
-            <Field label="지역" htmlFor="region">
-              <SelectBox id="region" value={form.region} disabled={lockInputs} onChange={(e) => setForm({ ...form, region: e.target.value })}>
-                <option value="">선택</option>
-                {REGIONS.map((r) => <option key={r} value={r}>{r}</option>)}
-              </SelectBox>
-            </Field>
-            <Field label="기상관측소" htmlFor="station_id" hint="미래 기상값(과거 동월 평균) 계산에 사용됩니다">
-              <SelectBox id="station_id" value={form.station_id} disabled={lockInputs} onChange={(e) => setForm({ ...form, station_id: e.target.value })}>
-                <option value="">선택</option>
-                {stations.map((s) => <option key={s.station_id} value={s.station_id}>{s.name} ({s.station_id})</option>)}
+            <Field label="지역" htmlFor="region" hint="기상관측소 월별 데이터가 있는 지역만 표시됩니다.">
+              <SelectBox id="region" value={form.region} disabled={lockInputs || regionsLoading || !!regionsError} onChange={(e) => setForm({ ...form, region: e.target.value })}>
+                <option value="">{regionsLoading ? '지역 목록 불러오는 중…' : '지역 선택'}</option>
+                {regions.map((r) => (
+                  <option key={r.station_id} value={r.station_name}>{r.station_name}</option>
+                ))}
               </SelectBox>
             </Field>
           </div>
+          <p className="text-[12px] text-stone-500 mt-3" aria-live="polite">
+            {stationReady
+              ? `기상관측소 자동 연결: ${autoStation.station_name} (${autoStation.station_id})`
+              : regionsLoading
+                ? 'DB에서 기상관측소 지역 목록을 가져오고 있습니다.'
+                : form.region && !stationError
+                  ? '선택한 지역의 기상관측소를 연결하고 있습니다.'
+                  : null}
+          </p>
         </div>
 
         {/* ============ B. 에너지 사용량 CSV ============ */}
@@ -259,9 +233,24 @@ function Dashboard({ company, forecast, onCompanyChange, onForecast, onGoTo }) {
           <SectionTitle
             no="B"
             title="월별 에너지 사용량"
-            desc={`가장 최근 달을 포함해 ${HISTORY_MONTHS}개월 이상 연속된 사용량이 필요합니다.`}
-            right={<button onClick={downloadTemplate} className="btn-ghost shrink-0">CSV 양식 받기</button>}
+            desc={`가장 최근 달을 포함해 ${HISTORY_MONTHS}개월 이상 연속된 에너지 사용량과 실제 배출량이 필요합니다.`}
+            right={<button type="button" onClick={downloadTemplate} className="btn-ghost shrink-0">빈 CSV 양식 다운로드</button>}
           />
+
+          <div className="mb-4 rounded border border-stone-200 bg-white px-4 py-3">
+            <p className="text-[12.5px] font-semibold text-stone-700 mb-2">CSV 형식 안내</p>
+            <div className="flex flex-wrap items-center gap-1.5 mb-2">
+              {REQUIRED_HEADERS.map((h) => (
+                <span key={h} className="text-[11.5px] text-stone-700 bg-stone-50 border border-stone-200 rounded px-1.5 py-0.5">{h}</span>
+              ))}
+            </div>
+            <p className="text-[12px] text-stone-500 leading-relaxed">
+              한 행에 한 달씩 입력 · 연도 4자리 · 월 1~12 · 사용량과 배출량은 0 이상의 숫자 · 최근 12개월 이상 연속 데이터 필수
+            </p>
+            <p className="text-[12px] text-stone-500 leading-relaxed mt-1">
+              마지막 열은 월별 총 온실가스 배출량을 입력
+            </p>
+          </div>
 
           {!csv && (
             <>
@@ -275,14 +264,7 @@ function Dashboard({ company, forecast, onCompanyChange, onForecast, onGoTo }) {
               >
                 <input type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => { handleFile(e.target.files[0]); e.target.value = ''; }} />
                 <p className="text-[14.5px] text-stone-800 font-medium">CSV 파일을 끌어다 놓거나 클릭해서 선택</p>
-                <p className="text-[12.5px] text-stone-500 mt-1.5">엑셀에서 저장한 CSV도 올릴 수 있습니다</p>
               </label>
-              <div className="flex flex-wrap items-center gap-1.5 mt-4">
-                <span className="text-[12px] text-stone-500 mr-1">필수 열</span>
-                {REQUIRED_HEADERS.map((h) => (
-                  <span key={h} className="text-[12px] text-stone-700 bg-white border border-stone-200 rounded px-1.5 py-0.5">{h}</span>
-                ))}
-              </div>
             </>
           )}
 
@@ -330,6 +312,7 @@ function Dashboard({ company, forecast, onCompanyChange, onForecast, onGoTo }) {
                       <tr>
                         <th className="text-left font-medium px-3 py-2">년월</th>
                         {ENERGY_SOURCES.map((e) => <th key={e.key} className="text-right font-medium px-3 py-2">{e.label}</th>)}
+                        <th className="text-right font-medium px-3 py-2">실제 배출량</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-100">
@@ -342,6 +325,7 @@ function Dashboard({ company, forecast, onCompanyChange, onForecast, onGoTo }) {
                           {ENERGY_SOURCES.map((e) => (
                             <td key={e.key} className="num px-3 py-1.5 text-right text-stone-900">{fmtNum(r.energy[e.key], 2)}</td>
                           ))}
+                          <td className="num px-3 py-1.5 text-right text-stone-900">{fmtNum(r.emission_value, 2)}</td>
                         </tr>
                       ))}
                     </tbody>

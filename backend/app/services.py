@@ -168,7 +168,10 @@ def run_recursive(bundle: dict, history_rows: list[dict], weather_rows: list[dic
 
 
 def score_history(series: list[dict]) -> list[dict]:
-    recent = series[-24:]
+    # Fig.01에는 업로드 후 DB에 저장된 전체 월별 실측 이력을 전달합니다.
+    recent = series
+    if not recent:
+        return []
     x = np.asarray([float(r['emission_value']) for r in recent], dtype=float)
     m, sd = float(x.mean()),float(x.std())
     return [{'target_year':int(r['month'][:4]),'target_month':int(r['month'][5:7]),
@@ -203,3 +206,93 @@ def top_feature_global(bundle:dict)->dict:
     denom=float(sum(importance))
     return {'top_feature_name':bundle['features'][i], 'top_feature_importance':round(100*val/denom,1) if denom>0 else 0.0,
             'scope':'global_model', 'metric':'normalized_xgboost_feature_importance'}
+
+
+ENERGY_SOURCE_NAMES = {
+    '도시가스': '도시가스', '전력': '전력', '휘발유': '휘발유',
+    '경유': '경유', '열': '열',
+}
+
+
+def company_energy_shap_h1(bundle: dict, run: dict | None) -> dict:
+    """Company/H1-specific XGBoost TreeSHAP contribution, ENERGY feature groups only.
+
+    This is NOT observed CO2 source attribution or causal impact. The trained model
+    predicts log1p(emissions); contribution magnitudes are in model log-output space.
+    """
+    unavailable = {'status': 'unavailable', 'reason': '저장된 예측 입력이 없어 분석할 수 없습니다.'}
+    if not run:
+        return unavailable
+    snapshot = run.get('input_snapshot')
+    if isinstance(snapshot, str):
+        import json
+        try:
+            snapshot = json.loads(snapshot)
+        except (ValueError, TypeError):
+            return unavailable
+    if not isinstance(snapshot, dict):
+        return unavailable
+    inputs = snapshot.get('features_by_horizon', {}).get('1')
+    features = bundle.get('features', [])
+    if not isinstance(inputs, dict) or not features or any(f not in inputs for f in features):
+        return unavailable
+
+    import xgboost as xgb
+    X = pd.DataFrame([{f: float(inputs[f]) for f in features}], columns=features)
+    if not np.isfinite(X.to_numpy(dtype=float)).all():
+        return unavailable
+    try:
+        booster = bundle['model'].get_booster()
+        shap_values = booster.predict(xgb.DMatrix(X, feature_names=features), pred_contribs=True)
+    except (ValueError, TypeError, xgb.core.XGBoostError):
+        return {'status': 'unavailable', 'reason': '현재 저장된 예측 기록의 SHAP 설명을 생성할 수 없습니다.'}
+    if shap_values.shape != (1, len(features) + 1):
+        return unavailable
+    groups = []
+    for name in ENERGY_SOURCE_NAMES:
+        indexes = [i for i, f in enumerate(features) if f == name or f.startswith(name + '_lag')]
+        values = shap_values[0, indexes]
+        groups.append({'energy_source': name, 'absolute_shap': float(np.abs(values).sum()),
+                       'signed_shap': float(values.sum())})
+    total = sum(g['absolute_shap'] for g in groups)
+    if total <= 0:
+        return {'status': 'unavailable', 'reason': '에너지원 변수의 SHAP 기여도가 모두 0입니다.'}
+    winner = max(groups, key=lambda g: g['absolute_shap'])
+    return {'status': 'available', 'energy_source': winner['energy_source'],
+            'relative_importance_percent': round(winner['absolute_shap'] / total * 100, 1),
+            'horizon': 1, 'base_month': run.get('base_month'),
+            'metric': 'sum_absolute_tree_shap_energy_features',
+            'value_space': 'log1p_predicted_emission',
+            'explanation': '해당 기업 H1 예측의 에너지원별 SHAP 절댓값 합 중 가장 큰 항목입니다. 실제 배출량 비중이나 감축 효과를 나타내지 않습니다.'}
+
+
+def largest_energy_usage_change(series: list[dict]) -> dict:
+    """Largest absolute percent change within the same energy source; last vs prior 12m."""
+    if len(series) < 24:
+        return {'status': 'unavailable', 'reason': '최근 연속 24개월의 사용량 데이터가 필요합니다.'}
+    recent = series[-24:]
+    dates = [pd.Period(row['month'], freq='M') for row in recent]
+    if any(dates[i].ordinal - dates[i-1].ordinal != 1 for i in range(1, 24)):
+        return {'status': 'unavailable', 'reason': '최근 24개월 사용량에 누락된 월이 있습니다.'}
+    columns = [('전력', 'electricity'), ('도시가스', 'city_gas'),
+               ('휘발유', 'gasoline'), ('경유', 'diesel'), ('열', 'heat')]
+    compared = []
+    new_usage = []
+    for name, key in columns:
+        before = sum(float(r[key]) for r in recent[:12])
+        after = sum(float(r[key]) for r in recent[12:])
+        if before > 0:
+            compared.append((name, (after-before)/before * 100, before, after))
+        elif after > 0:
+            new_usage.append(name)
+    if not compared:
+        return {'status': 'unavailable', 'reason': '이전 12개월에 사용한 에너지원이 없어 증감률을 비교할 수 없습니다.',
+                'new_usage': new_usage}
+    name, pct, before, after = max(compared, key=lambda x: abs(x[1]))
+    return {'status': 'available', 'energy_source': name,
+            'change_percent': round(pct, 1),
+            'previous_total': round(before, 6), 'recent_total': round(after, 6),
+            'previous_period': [str(dates[0]), str(dates[11])],
+            'recent_period': [str(dates[12]), str(dates[23])],
+            'new_usage': new_usage,
+            'explanation': '최근 12개월 합계와 그 이전 12개월 합계의 증감률 절댓값 기준입니다.'}

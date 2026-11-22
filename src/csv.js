@@ -4,7 +4,7 @@
 // ==================================================
 import { ENERGY_SOURCES, HISTORY_MONTHS, makeYm, ymToIndex, indexToYm } from './constants';
 
-export const REQUIRED_HEADERS = ['년', '월', ...ENERGY_SOURCES.map((e) => e.csv)];
+export const REQUIRED_HEADERS = ['년', '월', ...ENERGY_SOURCES.map((e) => e.csv), '총 온실가스 배출량'];
 const MAX_LISTED_ERRORS = 15;
 
 // 파일을 글자로 읽기. 엑셀(한글 윈도우)에서 저장한 CP949 파일도 읽을 수 있게 처리
@@ -69,22 +69,33 @@ export function parseUsageCsv(text) {
     return result;
   }
 
-  const headers = splitLine(lines[0]);
-  const missingHeaders = REQUIRED_HEADERS.filter((h) => !headers.includes(h));
-  if (missingHeaders.length) {
-    errors.push(`필수 열이 없습니다: ${missingHeaders.join(', ')}`);
-    errors.push(`첫 줄은 "${REQUIRED_HEADERS.join(',')}" 형식이어야 합니다.`);
+  const headers = splitLine(lines[0]).map(h => h.replace(/^\uFEFF/, '').trim());
+  const names = {
+    year: ['년', 'year', 'target_year'], monthNum: ['월', 'month_num', 'target_month'],
+    month: ['month', '기준월', 'date', '날짜'],
+    emission: ['총 온실가스 배출량', '온실가스배출량', 'emission_value', 'total_emission'],
+  };
+  const colAny = choices => choices.map(h => headers.indexOf(h)).find(i => i >= 0) ?? -1;
+  const yearCol = colAny(names.year);
+  const monthNumCol = colAny(names.monthNum);
+  const monthCol = colAny(names.month);
+  const emissionCol = colAny(names.emission);
+  const energyCols = Object.fromEntries(ENERGY_SOURCES.map(src => [src.key, colAny([src.csv, src.key])]));
+  const missing = [];
+  if ((yearCol < 0 || monthNumCol < 0) && monthCol < 0) missing.push('년·월 또는 month');
+  ENERGY_SOURCES.forEach(src => { if (energyCols[src.key] < 0) missing.push(src.csv); });
+  if (emissionCol < 0) missing.push('총 온실가스 배출량 (emission_value)');
+  if (missing.length) {
+    errors.push(`필수 열이 없습니다: ${missing.join(', ')}`);
+    errors.push('월별 에너지 사용량 외에 실제 온실가스 배출량 열도 필요합니다.');
     return result;
   }
-  const extra = headers.filter((h) => h && !REQUIRED_HEADERS.includes(h));
-  if (extra.length) warnings.push(`사용하지 않는 열은 무시됩니다: ${extra.join(', ')}`);
 
   if (lines.length === 1) {
     errors.push('데이터 행이 없습니다.');
     return result;
   }
 
-  const col = (name) => headers.indexOf(name);
   const seen = new Map();
   let errorCount = 0;
   const addError = (msg) => {
@@ -95,18 +106,24 @@ export function parseUsageCsv(text) {
   for (let i = 1; i < lines.length; i++) {
     const lineNo = i + 1;
     const cells = splitLine(lines[i]);
-    const y = toNumber(cells[col('년')]);
-    const m = toNumber(cells[col('월')]);
-
+    let y, m;
+    if (yearCol >= 0 && monthNumCol >= 0) {
+      y = toNumber(cells[yearCol]);
+      m = toNumber(cells[monthNumCol]);
+    } else {
+      const monthText = String(cells[monthCol] || '').trim();
+      const parts = /^(\d{4})[-/.](\d{1,2})(?:[-/.]\d{1,2})?$/.exec(monthText);
+      y = parts ? toNumber(parts[1]) : { valid: false };
+      m = parts ? toNumber(parts[2]) : { valid: false };
+    }
     if (y.empty || !y.valid || !Number.isInteger(y.value) || y.value < 1900 || y.value > 2100) {
-      addError(`${lineNo}행: '년' 값이 올바르지 않습니다 (${cells[col('년')] || '빈 값'})`);
+      addError(`${lineNo}행: 연도가 올바르지 않습니다.`);
       continue;
     }
     if (m.empty || !m.valid || !Number.isInteger(m.value) || m.value < 1 || m.value > 12) {
-      addError(`${lineNo}행: '월'은 1~12 사이의 정수여야 합니다 (${cells[col('월')] || '빈 값'})`);
+      addError(`${lineNo}행: 월은 1~12 사이의 정수여야 합니다.`);
       continue;
     }
-
     const ym = makeYm(y.value, m.value);
     if (seen.has(ym)) {
       addError(`${lineNo}행: ${ym}이(가) ${seen.get(ym)}행과 중복됩니다`);
@@ -116,7 +133,7 @@ export function parseUsageCsv(text) {
     const energy = {};
     let rowOk = true;
     ENERGY_SOURCES.forEach((src) => {
-      const raw = cells[col(src.csv)];
+      const raw = cells[energyCols[src.key]];
       const n = toNumber(raw);
       if (n.empty) {
         addError(`${lineNo}행: '${src.csv}' 값이 비어 있습니다 (사용하지 않았으면 0 입력)`);
@@ -132,8 +149,15 @@ export function parseUsageCsv(text) {
       }
     });
 
+    const emissionRaw = cells[emissionCol];
+    const emission = toNumber(emissionRaw);
+    if (emission.empty || !emission.valid || emission.value < 0) {
+      addError(`${lineNo}행: 실제 온실가스 배출량은 0 이상의 숫자여야 합니다.`);
+      rowOk = false;
+    }
     seen.set(ym, lineNo);
-    if (rowOk) result.rows.push({ ym, year: y.value, month: m.value, energy, line: lineNo });
+    if (rowOk) result.rows.push({ ym, year: y.value, month: m.value,
+      energy, emission_value: emission.value, line: lineNo });
   }
 
   if (errorCount > MAX_LISTED_ERRORS) {
@@ -177,17 +201,14 @@ export function toUtf8File(text, fileName) {
 
 // 양식 파일 내려받기
 export function downloadTemplate() {
-  const body = [
-    REQUIRED_HEADERS.join(','),
-    '2024,1,1000,50000,0,100,0',
-    '2024,2,1100,48000,0,120,0',
-  ].join('\r\n');
+  // 빈 양식: 사용자가 실측값을 직접 채워 넣어야 하므로 가상 수치는 넣지 않습니다.
+  const body = REQUIRED_HEADERS.join(',') + '\r\n';
   // 엑셀에서 한글이 깨지지 않게 BOM 포함
   const blob = new Blob(['﻿' + body], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = '에너지사용량_양식.csv';
+  a.download = '월별_에너지사용량_입력양식.csv';
   a.click();
   URL.revokeObjectURL(url);
 }

@@ -15,13 +15,7 @@ export const ENERGY_SOURCES = [
 export const HISTORY_MONTHS = 12;
 export const FORECAST_HORIZON = 3;
 
-// 기업 등록 - 지역 (17개 광역시·도)
-export const REGIONS = [
-  '서울특별시', '부산광역시', '대구광역시', '인천광역시', '광주광역시',
-  '대전광역시', '울산광역시', '세종특별자치시', '경기도', '강원특별자치도',
-  '충청북도', '충청남도', '전북특별자치도', '전라남도', '경상북도',
-  '경상남도', '제주특별자치도',
-];
+// 지역 목록은 고정 상수가 아니라 GET /stations(DB weather_monthly)에서 조회합니다.
 
 // 기업 등록 - 업종 (한국표준산업분류 대분류)
 export const INDUSTRIES = [

@@ -1,25 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
-import { api, USE_MOCK } from './api';
+import { api } from './api';
 import { ENERGY_SOURCES, fmtNum, fmtPct, longYm, todayLabel } from './constants';
-import { PageHeader, Spinner, ArrowIcon, ErrorNote, EmptyState, MockBadge } from './ui';
+import { PageHeader, Spinner, ArrowIcon, ErrorNote, EmptyState } from './ui';
 
-// LLM이 작성하는 섹션 제목 옆 표시
-const AiTag = () => (
-  <span className="inline-flex items-center gap-1.5 ml-2 align-middle">
-    <span className="num text-[10.5px] font-medium uppercase tracking-wider text-teal-800 border border-teal-800/30 rounded px-1.5 py-0.5">
-      AI 작성
-    </span>
-    {USE_MOCK && <MockBadge />}
-  </span>
-);
-
-const Section = ({ no, title, ai, children }) => (
+const Section = ({ no, title, children }) => (
   <section className="grid grid-cols-1 md:grid-cols-[150px_1fr] gap-2 md:gap-8">
     <h4 className="text-[14px] font-semibold text-stone-900">
       <span className="num text-teal-800 mr-2">{no}</span>{title}
-      {ai && <span className="block mt-1.5 -ml-2"><AiTag /></span>}
     </h4>
     <div>{children}</div>
   </section>
@@ -41,67 +30,28 @@ function Report({ company, forecast, report, onReport, onGoTo }) {
       })
       .catch(() => setBaseActual(null));
   }, [company, forecast]);
-import axios from 'axios';
-import jsPDF from 'jspdf';
-import html2canvas from 'html2canvas';
-import { API_BASE } from './api';
-
-function Report({ companyId }) {
-  const reportRef = useRef(null);
-  const [report, setReport] = useState(null);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    if (!companyId) {
-      setReport(null); setError('기업 데이터를 업로드한 뒤 리포트를 조회하세요.'); setLoading(false);
-      return;
-    }
-    let active = true;
-    setLoading(true); setError('');
-    axios.get(`${API_BASE}/api/report/${companyId}`)
-      .then(({ data }) => { if (active) setReport(data); })
-      .catch((err) => { if (active) setError(err.response?.data?.detail || '리포트를 가져올 수 없습니다.'); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [companyId]);
 
   const downloadPDF = async () => {
-    if (!reportRef.current || !report) return;
-    const canvas = await html2canvas(reportRef.current, { scale: 2, backgroundColor: '#ffffff' });
-    const imgData = canvas.toDataURL('image/png');
-
-    const pdf = new jsPDF('p', 'mm', 'a4');
-    const imgWidth = 210; // A4 가로 세팅
-    const pageHeight = 297; // A4 세로 세팅
-    const imgHeight = (canvas.height * imgWidth) / canvas.width; // 실제 전체 이미지 높이
-
-    let heightLeft = imgHeight; // 남은 이미지 높이
-    let position = 0; // 시작 위치
-
-    // 첫 번째 페이지 추가
-    pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
-    heightLeft -= pageHeight;
-
-    // 리포트가 한 장(297mm)보다 길면 계속 다음 페이지 추가
-    while (heightLeft > 0) {
-      position = heightLeft - imgHeight; // 다음 페이지가 시작될 이미지 위치 계산
-    const pdf = new jsPDF('p', 'mm', 'a4');
-    const pageWidth = 210;
-    const pageHeight = 297;
-    const imgHeight = canvas.height * pageWidth / canvas.width;
-    let remaining = imgHeight;
-    let position = 0;
-    pdf.addImage(imgData, 'PNG', 0, position, pageWidth, imgHeight);
-    remaining -= pageHeight;
-    while (remaining > 0) {
-      position = remaining - imgHeight;
-      pdf.addPage();
-      pdf.addImage(imgData, 'PNG', 0, position, pageWidth, imgHeight);
+    if (!report || !reportRef.current) return;
+    try {
+      const canvas = await html2canvas(reportRef.current, { scale: 2, backgroundColor: '#ffffff' });
+      const img = canvas.toDataURL('image/png');
+      const pdf = new jsPDF('p', 'mm', 'a4');
+      const width = 210;
+      const height = canvas.height * width / canvas.width;
+      const pageHeight = 297;
+      let remaining = height;
+      let position = 0;
+      pdf.addImage(img, 'PNG', 0, position, width, height);
       remaining -= pageHeight;
-    }
-
-    pdf.save(`Eco-Track_Report_${company.company_name}_${forecast.base_month}.pdf`);
+      while (remaining > 0) {
+        position = remaining - height;
+        pdf.addPage();
+        pdf.addImage(img, 'PNG', 0, position, width, height);
+        remaining -= pageHeight;
+      }
+      pdf.save(`EcoTrack_${company.company_id}_${forecast.base_month}.pdf`);
+    } catch (e) { setError(e); }
   };
 
   const generate = async () => {
@@ -138,13 +88,13 @@ function Report({ companyId }) {
   const energyLabel = (key) => (ENERGY_SOURCES.find((e) => e.key === key) || {}).label;
   const issuedAt = report && report.generated_at ? todayLabel(new Date(report.generated_at)) : todayLabel();
 
-  // LLM 섹션 공통 상태 표시
+  // 서버 요약 응답 대기 상태
   const llmPlaceholder = (
     <div className="border border-dashed border-stone-300 rounded px-5 py-6 text-[13.5px] text-stone-500">
       {generating ? (
-        <span className="flex items-center gap-2"><Spinner /> AI가 리포트를 작성하고 있습니다. 수십 초 걸릴 수 있습니다.</span>
+        <span className="flex items-center gap-2"><Spinner /> 분석 결과를 가져오고 있습니다.</span>
       ) : (
-        '상단의 "리포트 생성" 버튼을 누르면 예측 결과를 바탕으로 AI가 작성합니다.'
+        '상단의 "리포트 생성" 버튼을 누르면 저장된 예측 결과를 바탕으로 요약을 표시합니다.'
       )}
     </div>
   );
@@ -154,7 +104,7 @@ function Report({ companyId }) {
       <PageHeader
         step="Step 03"
         title="AI 통합 분석 리포트"
-        desc="예측 결과를 바탕으로 향후 3개월 배출 전망과 맞춤형 저감 전략을 정리합니다."
+        desc="예측 결과를 바탕으로 향후 3개월 배출 전망과 관리 참고사항을 정리합니다."
         right={
           <div className="flex gap-2 self-start md:self-auto">
             <button onClick={generate} disabled={generating} className={report ? 'btn-ghost' : 'btn-primary'}>
@@ -208,22 +158,22 @@ function Report({ companyId }) {
             </p>
           </Section>
 
-          {/* 02 분석 요약 (LLM) */}
-          <Section no="02" title="분석 요약" ai>
+          {/* 02 분석 요약 (백엔드 산출값) */}
+          <Section no="02" title="분석 요약">
             {report ? (
               <p className="text-[15px] text-stone-700 leading-[1.8]">{report.summary}</p>
             ) : llmPlaceholder}
           </Section>
 
-          {/* 03 핵심 저감 타겟 (LLM) */}
-          <Section no="03" title="핵심 저감 타겟" ai>
+          {/* 03 주요 입력 변수 (백엔드 전체 중요도) */}
+          <Section no="03" title="모델 주요 입력 변수">
             {report ? (
               <div className="border border-stone-200 rounded divide-y divide-stone-100">
                 {(report.targets || []).map((t, i) => (
                   <div key={i} className="px-5 py-4">
                     <div className="flex items-center justify-between">
                       <div>
-                        <span className="text-[12px] text-stone-500 block mb-1">{i === 0 ? '최우선 타겟' : `타겟 ${i + 1}`}</span>
+                        <span className="text-[12px] text-stone-500 block mb-1">{i === 0 ? '주요 변수' : `항목 ${i + 1}`}</span>
                         <span className="text-[16px] font-semibold text-stone-900">{t.title || energyLabel(t.energy)}</span>
                       </div>
                       {t.share !== undefined && t.share !== null && (
@@ -240,8 +190,8 @@ function Report({ companyId }) {
             ) : llmPlaceholder}
           </Section>
 
-          {/* 04 월별 실행 계획 (LLM) */}
-          <Section no="04" title="월별 실행 계획" ai>
+          {/* 04 월별 관리 참고사항 (백엔드 제안) */}
+          <Section no="04" title="월별 관리 참고사항">
             {report ? (
               <ol className="border-t border-stone-200">
                 {(report.action_plan || []).map((a, i) => (
@@ -262,51 +212,8 @@ function Report({ companyId }) {
         <div className="mt-14 pt-6 border-t border-stone-200 flex justify-between items-center text-[12px] text-stone-400">
           <span>발행일: {issuedAt}</span>
           <span className="font-semibold text-stone-700">ECO-TRACK AI 분석 시스템</span>
-    pdf.save(`EcoTrack_${companyId}_${report.base_month}.pdf`);
-  };
 
-  if (loading) return <div className="p-12 text-center text-slate-500">리포트를 불러오는 중...</div>;
-  if (error) return <div className="p-12 text-center text-rose-500">{String(error)}</div>;
-  if (!report) return null;
-
-  return (
-    <div className="space-y-6 animate-fade-in">
-      <div className="bg-emerald-600 p-8 rounded-3xl text-white flex justify-between items-center">
-        <div>
-          <h2 className="text-3xl font-bold">AI 통합 분석 리포트</h2>
-          <p className="mt-2 text-emerald-100">{report.company_name} · 기준월 {report.base_month}</p>
         </div>
-        <button onClick={downloadPDF} className="bg-white text-emerald-700 px-5 py-3 rounded-xl font-bold">
-          PDF로 내보내기
-        </button>
-      </div>
-      <div ref={reportRef} className="bg-white p-8 lg:p-12 rounded-3xl border border-slate-200 space-y-8">
-        <div>
-          <h3 className="text-xl font-bold text-slate-900">1. 향후 3개월 배출량 예측</h3>
-          <p className="mt-3 text-slate-700">{report.summary}</p>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-4">
-            {report.predictions.map(item => (
-              <div key={item.horizon} className="bg-slate-50 rounded-xl p-4">
-                <p className="text-sm text-slate-500">H{item.horizon} · {item.target_month}</p>
-                <p className="font-bold text-xl mt-1">{Number(item.predicted_emission).toLocaleString('ko-KR', { maximumFractionDigits: 2 })}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-        <div>
-          <h3 className="text-xl font-bold text-slate-900">2. 모델의 주요 입력 변수</h3>
-          <p className="mt-3 text-slate-700">{report.top_feature?.top_feature_name || '확인 불가'}
-            {report.top_feature?.top_feature_importance != null ? ` · 전체 모델 변수 중요도 ${report.top_feature.top_feature_importance}%` : ''}</p>
-          <p className="text-xs text-slate-500 mt-2">모델 전체에서 계산된 중요도입니다. 기업별 인과적 기여율이 아닙니다.</p>
-        </div>
-        <div>
-          <h3 className="text-xl font-bold text-slate-900">3. 배출량 관리 제안</h3>
-          <ol className="mt-3 list-decimal pl-5 space-y-3 text-slate-700">
-            {report.recommendations.map((item, index) => <li key={index}>{item}</li>)}
-          </ol>
-        </div>
-        <p className="text-xs text-slate-500 border-t pt-5">{report.limitations}</p>
-        <p className="text-xs text-slate-400">모델: {report.model_name} · 기상 추정 방식: {report.weather_method}</p>
       </div>
     </div>
   );

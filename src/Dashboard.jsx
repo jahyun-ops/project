@@ -150,6 +150,25 @@ function Dashboard({ company, forecast, onCompanyChange, onForecast, onGoTo }) {
             || '예측에 필요한 데이터가 부족합니다.',
           details: missing.length ? { missing_months: missing } : null,
         });
+      setIsUploading(true);
+      
+      const response = await fetch('http://127.0.0.1:8000/upload-usage', { //포트번호 8000번 주소 일치 처리
+        method: 'POST',
+        body: formData 
+      });
+
+      if (!response.ok) throw new Error("서버 응답 에러");
+
+      const result = await response.json();
+      alert(`업로드 성공: ${result.message}`);
+      setActualData(result.data); 
+      setSelectedFile(null);
+
+      //업로드 성공 시 App.js로 companyId 전달
+      if (onUploadSuccess) {
+        if (result.ready) {
+          onUploadSuccess(result.company_id);
+        }
       }
       mark('readiness');
 

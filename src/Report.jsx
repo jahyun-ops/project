@@ -41,11 +41,34 @@ function Report({ company, forecast, report, onReport, onGoTo }) {
       })
       .catch(() => setBaseActual(null));
   }, [company, forecast]);
+import axios from 'axios';
+import jsPDF from 'jspdf';
+import html2canvas from 'html2canvas';
+import { API_BASE } from './api';
+
+function Report({ companyId }) {
+  const reportRef = useRef(null);
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!companyId) {
+      setReport(null); setError('기업 데이터를 업로드한 뒤 리포트를 조회하세요.'); setLoading(false);
+      return;
+    }
+    let active = true;
+    setLoading(true); setError('');
+    axios.get(`${API_BASE}/api/report/${companyId}`)
+      .then(({ data }) => { if (active) setReport(data); })
+      .catch((err) => { if (active) setError(err.response?.data?.detail || '리포트를 가져올 수 없습니다.'); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [companyId]);
 
   const downloadPDF = async () => {
-    const element = reportRef.current;
-    // 스케일을 높여 고화질 캡처
-    const canvas = await html2canvas(element, { scale: 2 });
+    if (!reportRef.current || !report) return;
+    const canvas = await html2canvas(reportRef.current, { scale: 2, backgroundColor: '#ffffff' });
     const imgData = canvas.toDataURL('image/png');
 
     const pdf = new jsPDF('p', 'mm', 'a4');
@@ -63,9 +86,19 @@ function Report({ company, forecast, report, onReport, onGoTo }) {
     // 리포트가 한 장(297mm)보다 길면 계속 다음 페이지 추가
     while (heightLeft > 0) {
       position = heightLeft - imgHeight; // 다음 페이지가 시작될 이미지 위치 계산
+    const pdf = new jsPDF('p', 'mm', 'a4');
+    const pageWidth = 210;
+    const pageHeight = 297;
+    const imgHeight = canvas.height * pageWidth / canvas.width;
+    let remaining = imgHeight;
+    let position = 0;
+    pdf.addImage(imgData, 'PNG', 0, position, pageWidth, imgHeight);
+    remaining -= pageHeight;
+    while (remaining > 0) {
+      position = remaining - imgHeight;
       pdf.addPage();
-      pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
-      heightLeft -= pageHeight;
+      pdf.addImage(imgData, 'PNG', 0, position, pageWidth, imgHeight);
+      remaining -= pageHeight;
     }
 
     pdf.save(`Eco-Track_Report_${company.company_name}_${forecast.base_month}.pdf`);
@@ -229,7 +262,51 @@ function Report({ company, forecast, report, onReport, onGoTo }) {
         <div className="mt-14 pt-6 border-t border-stone-200 flex justify-between items-center text-[12px] text-stone-400">
           <span>발행일: {issuedAt}</span>
           <span className="font-semibold text-stone-700">ECO-TRACK AI 분석 시스템</span>
+    pdf.save(`EcoTrack_${companyId}_${report.base_month}.pdf`);
+  };
+
+  if (loading) return <div className="p-12 text-center text-slate-500">리포트를 불러오는 중...</div>;
+  if (error) return <div className="p-12 text-center text-rose-500">{String(error)}</div>;
+  if (!report) return null;
+
+  return (
+    <div className="space-y-6 animate-fade-in">
+      <div className="bg-emerald-600 p-8 rounded-3xl text-white flex justify-between items-center">
+        <div>
+          <h2 className="text-3xl font-bold">AI 통합 분석 리포트</h2>
+          <p className="mt-2 text-emerald-100">{report.company_name} · 기준월 {report.base_month}</p>
         </div>
+        <button onClick={downloadPDF} className="bg-white text-emerald-700 px-5 py-3 rounded-xl font-bold">
+          PDF로 내보내기
+        </button>
+      </div>
+      <div ref={reportRef} className="bg-white p-8 lg:p-12 rounded-3xl border border-slate-200 space-y-8">
+        <div>
+          <h3 className="text-xl font-bold text-slate-900">1. 향후 3개월 배출량 예측</h3>
+          <p className="mt-3 text-slate-700">{report.summary}</p>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-4">
+            {report.predictions.map(item => (
+              <div key={item.horizon} className="bg-slate-50 rounded-xl p-4">
+                <p className="text-sm text-slate-500">H{item.horizon} · {item.target_month}</p>
+                <p className="font-bold text-xl mt-1">{Number(item.predicted_emission).toLocaleString('ko-KR', { maximumFractionDigits: 2 })}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div>
+          <h3 className="text-xl font-bold text-slate-900">2. 모델의 주요 입력 변수</h3>
+          <p className="mt-3 text-slate-700">{report.top_feature?.top_feature_name || '확인 불가'}
+            {report.top_feature?.top_feature_importance != null ? ` · 전체 모델 변수 중요도 ${report.top_feature.top_feature_importance}%` : ''}</p>
+          <p className="text-xs text-slate-500 mt-2">모델 전체에서 계산된 중요도입니다. 기업별 인과적 기여율이 아닙니다.</p>
+        </div>
+        <div>
+          <h3 className="text-xl font-bold text-slate-900">3. 배출량 관리 제안</h3>
+          <ol className="mt-3 list-decimal pl-5 space-y-3 text-slate-700">
+            {report.recommendations.map((item, index) => <li key={index}>{item}</li>)}
+          </ol>
+        </div>
+        <p className="text-xs text-slate-500 border-t pt-5">{report.limitations}</p>
+        <p className="text-xs text-slate-400">모델: {report.model_name} · 기상 추정 방식: {report.weather_method}</p>
       </div>
     </div>
   );

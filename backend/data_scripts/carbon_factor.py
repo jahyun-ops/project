@@ -1,65 +1,69 @@
-import pandas as pd
-import mysql.connector
+"""Fill nearest original year, then optionally import into emission_factors."""
+import argparse, csv, json
+from decimal import Decimal
+from pathlib import Path
+from db import connection
+ROOT = Path(__file__).resolve().parents[1]
+MAPPING = {'E1':'electricity','C5':'city_gas','C2':'butane','B3':'diesel','B1':'gasoline'}
+FIELDS = ['energy_code','energy_source','factor_year','factor_value','source_year','is_imputed','input_unit','output_unit']
 
-# 1. DB 접속 설정
-db_config = {
-    'host': 'localhost',
-    'user': 'root',
-    'password': '2003', 
-    'database': 'EcoDB'
-}
+def fill(path, units=None):
+    units = units or {}
+    originals = {}
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        for r in csv.DictReader(f):
+            code=r['에너지원코드'].strip(); year=int(r['대상연도']); raw=r['탄소배출계수'].strip()
+            if code not in MAPPING: raise ValueError('Unknown energy code: '+code)
+            if not raw: continue
+            value=Decimal(raw)
+            if not value.is_finite() or value<0: raise ValueError('Invalid factor')
+            if (code,year) in originals: raise ValueError('Duplicate source year/code')
+            originals[code,year]=raw
+    result=[]
+    for code,energy in MAPPING.items():
+        available=[y for c,y in originals if c==code]
+        if not available: raise ValueError('No source values: '+code)
+        u=units.get(energy,{})
+        for year in range(2014,2026):
+            source=min(available,key=lambda y:(abs(y-year),y))
+            result.append(dict(energy_code=code,energy_source=energy,factor_year=year,
+                factor_value=originals[code,source],source_year=source,is_imputed=int(source!=year),
+                input_unit=u.get('input_unit') or 'UNCONFIRMED',output_unit=u.get('output_unit') or 'UNCONFIRMED'))
+    return result
 
-# 2. 에너지원 코드 매핑 딕셔너리 (CSV의 코드를 이름으로 변환)
-energy_map = {
-    'E1': '전력',
-    'C5': '도시가스',
-    'C2': '부탄',
-    'B3': '경유',
-    'B1': '휘발유'
-}
+def save(rows):
+    # C2 is butane, not heat. Explicit SQL migration must be run first.
+    sql="""INSERT INTO emission_factors
+      (energy_source,factor_year,factor_value,input_unit,output_unit,reference_source)
+      VALUES (%s,%s,%s,%s,%s,%s)
+      ON DUPLICATE KEY UPDATE factor_value=%s,reference_source=%s"""
+    with connection() as conn:
+        cur=conn.cursor()
+        try:
+            for r in rows:
+                ref=json.dumps({'dataset':'uploaded_carbon_factors','energy_code':r['energy_code'],
+                    'source_year':r['source_year'],'is_imputed':bool(r['is_imputed']),
+                    'method':'nearest_original_year_previous_on_tie','units_confirmed':
+                    'UNCONFIRMED' not in (r['input_unit'],r['output_unit'])},ensure_ascii=False)
+                # execute per row avoids connector executemany UPDATE placeholder issue.
+                cur.execute(sql,(r['energy_source'],r['factor_year'],Decimal(r['factor_value']),
+                    r['input_unit'],r['output_unit'],ref,Decimal(r['factor_value']),ref))
+                if 'UNCONFIRMED' not in (r['input_unit'],r['output_unit']):
+                    cur.execute("""DELETE FROM emission_factors WHERE energy_source=%s AND factor_year=%s
+                      AND input_unit='UNCONFIRMED' AND output_unit='UNCONFIRMED'
+                      AND JSON_VALID(reference_source)
+                      AND JSON_UNQUOTE(JSON_EXTRACT(reference_source,'$.dataset'))='uploaded_carbon_factors'""",
+                      (r['energy_source'],r['factor_year']))
+        finally: cur.close()
 
-def upload_carbon_factor(file_path):
-    try:
-        # CSV 파일 읽기
-        df = pd.read_csv(file_path, encoding='utf-8-sig')
-        
-        # 에너지원 이름 컬럼 추가
-        #df['energy_name'] = df['에너지원코드'].map(energy_map).fillna('기타')
-
-        # DB 연결
-        conn = mysql.connector.connect(**db_config)
-        cursor = conn.cursor()
-
-        insert_query = """
-        INSERT INTO Carbon_Factor 
-        (target_year, energy_code, emission_factor)
-        VALUES (%s, %s, %s)
-        ON DUPLICATE KEY UPDATE
-        energy_code = VALUES(energy_code),
-        emission_factor = VALUES(emission_factor);
-        """
-
-        # 저장할 데이터 형식 준비 (대상연도, 에너지원코드, 에너지원명, 탄소배출계수)
-        data_to_db = []
-        for _, row in df.iterrows():
-            data_to_db.append((
-                int(row['대상연도']),
-                row['에너지원코드'],
-                float(row['탄소배출계수'])
-            ))
-
-        # 데이터 삽입 실행
-        cursor.executemany(insert_query, data_to_db)
-        conn.commit()
-        
-        print(f"성공: {len(data_to_db)}개의 탄소배출계수 데이터가 저장되었습니다.")
-
-    except Exception as e:
-        print(f"오류 발생: {e}")
-    finally:
-        if 'conn' in locals() and conn.is_connected():
-            cursor.close()
-            conn.close()
-
-# 파일 실행
-upload_carbon_factor('data\온실가스_탄소환산계수_.csv')
+def main():
+    a=argparse.ArgumentParser();a.add_argument('--input',type=Path,default=ROOT/'data/factors_original.csv')
+    a.add_argument('--units',type=Path);a.add_argument('--apply',action='store_true');args=a.parse_args()
+    units=json.loads(args.units.read_text(encoding='utf-8')) if args.units else {}
+    rows=fill(args.input,units)
+    with open(ROOT/'data/factors_2014_2025.csv','w',encoding='utf-8-sig',newline='') as f:
+        writer=csv.DictWriter(f,fieldnames=FIELDS);writer.writeheader();writer.writerows(rows)
+    print(f"총 {len(rows)}건, 보완 {sum(r['is_imputed'] for r in rows)}건")
+    if args.apply: save(rows);print('emission_factors 저장 완료')
+    else: print('CSV 생성 완료. DB 저장은 --apply 옵션을 사용하세요.')
+if __name__=='__main__':main()

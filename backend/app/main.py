@@ -1,136 +1,144 @@
-# -*- coding: utf-8 -*-
-"""DB 없이 dataset.csv만 사용하는 FastAPI 데모 서버."""
-from pathlib import Path
-import joblib
-import numpy as np
-from fastapi import FastAPI, Form, HTTPException
+"""FastAPI serving EcoDB-backed uploads, stored XGBoost Recursive predictions and reports."""
+import os
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, File, Form, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from predict import load_dataset, load_company_history, predict_next_3_months, GROUP_COL, TARGET
-from train_and_save_recursive import MODEL_PATH, train_recursive_model, save_model
+from pydantic import BaseModel, Field
+from app import repository as repo
+from app import services as svc
 
-app = FastAPI(title='GHG Recursive CSV Demo')
-app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_methods=['*'], allow_headers=['*'])
-all_data = None
-model_bundle = None
-prediction_cache = {}
+MODEL = None
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global MODEL
+    MODEL=svc.load_model()
+    yield
+
+app=FastAPI(title='EcoTrack – EcoDB + XGBoost Recursive', lifespan=lifespan)
+app.add_middleware(CORSMiddleware,
+    allow_origins=[x.strip() for x in os.getenv('CORS_ORIGINS','http://localhost:5173,http://localhost:3000').split(',') if x.strip()],
+    allow_methods=['GET','POST'],allow_headers=['*'])
+
+class PredictRequest(BaseModel):
+    company_id:int=Field(gt=0)
 
 
-def ensure_model():
-    global model_bundle
-    if model_bundle is None:
-        if not Path(MODEL_PATH).exists():
-            model, features, defaults, _ = train_recursive_model(all_data)
-            save_model(model, features, defaults)
-        model_bundle = joblib.load(MODEL_PATH)
+def model():
+    global MODEL
+    if MODEL is None: MODEL=svc.load_model()
+    return MODEL
 
 
-@app.on_event('startup')
-def startup():
-    global all_data, model_bundle
-    all_data = load_dataset()
-    ensure_model()
-    print(f'[CSV 로드] {len(all_data)}행 / 기업 {all_data[GROUP_COL].nunique()}개')
-
+def make_prediction(company_id:int):
+    company, history=repo.company_history(company_id)
+    weather=repo.station_weather(int(company['station_id']))
+    result=svc.run_recursive(model(),history,weather,company_id)
+    run_id=repo.store_prediction(company_id,result)
+    return {**result,'run_id':run_id,'company_id':company_id}
 
 @app.get('/')
 def root():
-    return {'message': 'dataset.csv 기반 FastAPI 서버 정상 작동', 'rows': len(all_data), 'companies': all_data[GROUP_COL].nunique()}
-
+    return {'message':'EcoTrack FastAPI', 'model':'XGBoost Recursive',
+            'database':'EcoDB','docs':'/docs'}
 
 @app.get('/api/companies')
 def companies():
-    cols = [GROUP_COL]
-    if '산업구분' in all_data.columns: cols.append('산업구분')
-    out = all_data[cols].drop_duplicates(GROUP_COL).sort_values(GROUP_COL)
-    return [{'company_id': r[GROUP_COL], 'company_name': r[GROUP_COL],
-             'industry': r.get('산업구분', '')} for _, r in out.iterrows()]
+    return repo.all_companies()
 
+@app.get('/stations')
+def stations():
+    return {'stations':repo.all_stations()}
 
-@app.get('/api/analysis/history/{company_id}')
-def history(company_id: str):
-    df = load_company_history(company_id, all_data)
-    if df.empty: raise HTTPException(404, f'{company_id} 데이터 없음')
-    cutoff = df['date'].max() - __import__('pandas').DateOffset(months=23)
-    df = df[df['date'] >= cutoff].copy()
-    mean, std = df[TARGET].mean(), df[TARGET].std(ddof=0)
-    return [{'target_year': int(r['년']), 'target_month': int(r['월']),
-             'total_emission': float(r[TARGET]),
-             'is_anomaly': int(r[TARGET] > mean + 2*std) if np.isfinite(std) else 0}
-            for _, r in df.iterrows()]
-
-
-def get_prediction(company_id):
-    ensure_model()
-    if company_id not in prediction_cache:
-        hist = load_company_history(company_id, all_data)
-        if hist.empty: raise HTTPException(404, f'{company_id} 데이터 없음')
-        prediction_cache[company_id] = predict_next_3_months(model_bundle, hist, all_data)
-    return prediction_cache[company_id]
-
-
-@app.get('/api/analysis/forecast/{company_id}')
-def forecast(company_id: str):
-    hist = load_company_history(company_id, all_data)
-    if hist.empty: raise HTTPException(404, f'{company_id} 데이터 없음')
-    actual = hist.tail(6).copy()
-    pred = get_prediction(company_id)
-    actual_rows = [{'date': f"{int(r['년'])%100:02d}.{int(r['월']):02d}", 'actual': float(r[TARGET]),
-                    'target_year': int(r['년']), 'target_month': int(r['월'])} for _, r in actual.iterrows()]
-    last = actual_rows[-1]
-    connection = {'date': last['date'], 'actual': last['actual']}
-    pred_rows = [{'date': f"{int(r['년'])%100:02d}.{int(r['월']):02d}", 'predict': float(r['pred_emission']),
-                  'input_avg_temp': float(r['input_avg_temp']), 'off_days': int(r['off_days']),
-                  'horizon': int(r['horizon'])} for _, r in pred.iterrows()]
-    return {'actual': actual_rows[:-1], 'connectionPoint': [connection], 'predict': pred_rows}
-
-
-@app.get('/api/analysis/comparison/{company_id}')
-def comparison(company_id: str):
-    df = load_company_history(company_id, all_data)
-    if df.empty: raise HTTPException(404, f'{company_id} 데이터 없음')
-    recent = df.tail(12)
-    if '산업구분' in all_data.columns:
-        industry = df['산업구분'].iloc[-1]
-        peer = all_data[all_data['산업구분'] == industry]
-    else:
-        peer = all_data
-    def score(a, b):
-        if not np.isfinite(b) or b == 0: return 50.0
-        return round(max(0, min(100, (2-a/b)*50)), 1)
-    return [
-        {'subject':'전력 효율','company':score(recent['전력'].mean(), peer['전력'].mean()),'average':50},
-        {'subject':'가스 가성비','company':score(recent['도시가스'].mean(), peer['도시가스'].mean()),'average':50},
-        {'subject':'유류 최적화','company':score((recent['휘발유']+recent['경유']).mean(), (peer['휘발유']+peer['경유']).mean()),'average':50},
-        {'subject':'열 효율','company':score(recent['열'].mean(), peer['열'].mean()),'average':50},
-    ]
-
-
-@app.get('/api/analysis/top-feature/{company_id}')
-def top_feature(company_id: str):
-    ensure_model()
-    imp = getattr(model_bundle['model'], 'feature_importances_', None)
-    if imp is None: return {'top_feature_name':'feature_importance_unavailable','top_feature_importance':0}
-    i = int(np.argmax(imp))
-    return {'top_feature_name': model_bundle['features'][i], 'top_feature_importance': round(float(imp[i])*100, 1)}
-
+@app.post('/upload-usage')
+async def upload_usage(
+        company_id:str=Form(...), company_name:str=Form(...),
+        industry_code:str=Form(''), station_id:int=Form(...),file:UploadFile=File(...)):
+    if not company_id.strip() or not company_name.strip() or station_id<=0:
+        raise HTTPException(422,'기업 ID, 기업명, 지역은 필수입니다.')
+    if not file.filename or not file.filename.lower().endswith('.csv'):
+        raise HTTPException(422, 'CSV 파일만 업로드할 수 있습니다.')
+    raw=await file.read(5*1024*1024+1)
+    rows=svc.parse_usage_csv(raw)
+    cid=repo.store_upload(company_id.strip(),company_name.strip(),industry_code.strip(),station_id,rows)
+    _,all_rows=repo.company_history(cid)
+    req=svc.required_history(all_rows)
+    result={'message':f'{len(rows)}개월 업로드 완료', 'company_id':cid,
+            'external_company_id':company_id.strip(), 'data':rows,
+            'ready':req['ready'],'requirements':req,'forecast':None}
+    if req['ready']:
+        result['forecast']=make_prediction(cid)
+    return result
 
 @app.post('/api/predict')
-def predict(company_id: str = Form(...)):
-    pred = get_prediction(company_id)
-    return {'company_id': company_id, 'strategy':'XGBoost Recursive',
-            'predictions': pred[['년','월','horizon','pred_emission']].to_dict(orient='records')}
+def predict(request:PredictRequest):
+    return make_prediction(request.company_id)
 
+@app.get('/api/companies/{company_id}/requirements')
+def requirements(company_id:int):
+    _,history=repo.company_history(company_id)
+    return svc.required_history(history)
 
-@app.post('/api/train')
-def train():
-    global model_bundle, prediction_cache
-    model, features, defaults, n = train_recursive_model(all_data)
-    save_model(model, features, defaults)
-    model_bundle = joblib.load(MODEL_PATH)
-    prediction_cache = {}
-    return {'message':'dataset.csv 재학습 완료', 'training_samples':n, 'features':len(features)}
+@app.get('/api/analysis/history/{company_id}')
+def analysis_history(company_id:int):
+    _,history=repo.company_history(company_id)
+    return svc.score_history(history)
 
+@app.get('/api/analysis/forecast/{company_id}')
+def analysis_forecast(company_id:int):
+    _,history=repo.company_history(company_id)
+    run=repo.latest_forecast(company_id)
+    if run is None:
+        raise HTTPException(404,'저장된 예측 결과가 없습니다. 먼저 업로드하거나 /api/predict를 실행하세요.')
+    base=run['base_month']
+    actual=[r for r in history if r['month']<=base][-6:]
+    actual_rows=[{'date':r['month'][2:].replace('-','.'),
+                  'actual':float(r['emission_value']),
+                  'target_year':int(r['month'][:4]), 'target_month':int(r['month'][5:7])}
+                 for r in actual]
+    if not actual_rows: raise HTTPException(404,'기준월의 실측 데이터가 없습니다.')
+    last=actual_rows[-1]
+    anchor={**last,'predict':last['actual']}
+    predict_rows=[{'date':r['target_month'][2:].replace('-','.'),'horizon':int(r['horizon']),
+                   'predict':float(r['predicted_emission']),
+                   'target_month':r['target_month']}
+                  for r in run['predictions']]
+    return {'actual':actual_rows[:-1], 'connectionPoint':[anchor], 'predict':predict_rows,
+            'base_month':base, 'run_id':run['run_id'], 'weather_method':run['weather_method']}
 
-if __name__ == '__main__':
-    import uvicorn
-    uvicorn.run(app, host='127.0.0.1', port=8000)
+@app.get('/api/analysis/comparison/{company_id}')
+def analysis_comparison(company_id:int):
+    _,history=repo.company_history(company_id)
+    return svc.comparison_history(history)
+
+@app.get('/api/analysis/top-feature/{company_id}')
+def analysis_top_feature(company_id:int):
+    repo.company_history(company_id) # verify ID
+    return svc.top_feature_global(model())
+
+@app.get('/api/report/{company_id}')
+def report(company_id:int):
+    company,history=repo.company_history(company_id)
+    run=repo.latest_forecast(company_id)
+    if run is None:
+        raise HTTPException(404,'저장된 예측이 없습니다.')
+    baseline=[r['emission_value'] for r in history if r['month']<=run['base_month']][-3:]
+    predicted=sum(float(r['predicted_emission']) for r in run['predictions'])
+    previous=sum(baseline) if len(baseline)==3 else None
+    change_pct=(predicted-previous)/previous*100 if previous and previous>0 else None
+    importance=svc.top_feature_global(model())
+    summary=(f'향후 3개월 예측 배출량 합계는 {predicted:,.2f}이며 '
+             + (f'직전 3개월 실측 합계 대비 {abs(change_pct):.1f}% {"증가" if change_pct>=0 else "감소"}할 것으로 추정됩니다.'
+                if change_pct is not None else '비교할 과거 실측 합계가 충분하지 않습니다.'))
+    return {'company_id':company_id,'company_name':company['company_name'],'base_month':run['base_month'],
+            'model_name':run['model_name'],'predictions':run['predictions'],
+            'cumulative_predicted':round(predicted,4),
+            'previous_3m_actual':round(previous,4) if previous is not None else None,
+            'change_percent':round(change_pct,2) if change_pct is not None else None,
+            'top_feature':importance,'summary':summary,
+            'recommendations':[
+                '실제 월별 사용량과 예측치를 비교해 차이가 큰 달을 점검하세요.',
+                '전력과 연료별 사용량을 정기적으로 기록하고 주요 증감 요인을 확인하세요.',
+                '예측은 미래 에너지 사용량을 최근 수준으로 가정합니다. 운영 계획 변경 시 재검토하세요.'
+            ],'limitations': '이 결과는 통계적 예측입니다. 설비 고장이나 저감 효과를 확정적으로 진단하지 않습니다.',
+            'weather_method':run['weather_method']}

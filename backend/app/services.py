@@ -134,8 +134,10 @@ def run_recursive(bundle: dict, history_rows: list[dict], weather_rows: list[dic
     try:
         base = _prepare_base_row(hist,weather)
         pred_log={}
+        feature_snapshots={}
         for h in HORIZONS:
             X = build_recursive_step_input(base, h, pred_log, bundle['features'])
+            feature_snapshots[str(h)]={k:float(X.iloc[0][k]) for k in bundle['features']}
             pred_log[h] = np.asarray(bundle['model'].predict(X),dtype=float)
             if not np.isfinite(pred_log[h]).all(): raise ValueError('모델의 비유한 예측값')
     except (ValueError,KeyError,IndexError) as e:
@@ -144,8 +146,25 @@ def run_recursive(bundle: dict, history_rows: list[dict], weather_rows: list[dic
     for h in HORIZONS:
         forecasts.append({'horizon':h,'target_month':str(pd.Period(requirement['base_month'],freq='M')+h),
                           'predicted_emission':float(max(np.expm1(pred_log[h][0]),0.0))})
+    # Snapshot of exact model inputs and assumed future weather, to satisfy
+    # forecast_runs.input_snapshot JSON NOT NULL in supplied EcoDB.
+    snapshot = {
+        'schema_version': 1,
+        'base_month': requirement['base_month'],
+        'source': 'stored_monthly_energy_usage_and_monthly_emissions',
+        'history_recent_12': [
+            {'month': row['month'], **{key: float(row[key]) for key in MEASURE_KEYS}}
+            for row in history_rows[-12:]
+        ],
+        'future_weather': {str(h): weather[h] for h in HORIZONS},
+        'weather_details': method,
+        'future_energy_assumption': 'latest_month_persistence',
+        'features_by_horizon': feature_snapshots,
+    }
     return {'base_month':requirement['base_month'], 'model_name':'XGBoost Recursive',
-            'model_version':'xgb_recursive_h3.pkl', 'weather_method':method,'predictions':forecasts}
+            'model_version':'xgb_recursive_h3.pkl',
+            'weather_method':'historical_average', 'weather_details':method,
+            'station_id':None, 'input_snapshot':snapshot, 'predictions':forecasts}
 
 
 def score_history(series: list[dict]) -> list[dict]:
@@ -168,9 +187,9 @@ def comparison_history(series: list[dict]) -> list[dict]:
              ('휘발유 사용량','gasoline'),('경유 사용량','diesel'),('열 사용량','heat')]
     results=[]
     for label,key in mapping:
-        old=sum(x[key] for x in previous)
+        old=sum(float(x[key]) for x in previous)
         if old<=0: continue
-        curr=sum(x[key] for x in current)
+        curr=sum(float(x[key]) for x in current)
         results.append({'subject':label,'company':round(curr/old*100,1), 'average':100.0})
     return results
 

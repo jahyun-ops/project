@@ -19,7 +19,9 @@ def test_model_and_prediction():
     assert len(pred['predictions'])==3
     assert [r['horizon'] for r in pred['predictions']]==[1,2,3]
     assert all(r['predicted_emission']>=0 for r in pred['predictions'])
-    assert pred['weather_method'].endswith('model_defaults')
+    assert pred['weather_method']=='historical_average'
+    assert pred['input_snapshot']['weather_details'].endswith('model_defaults')
+    assert len(pred['input_snapshot']['features_by_horizon']) == 3
     assert pred['predictions'][0]['target_month']=='2025-01'
 
 

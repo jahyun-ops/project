@@ -32,8 +32,12 @@ def model():
 
 def make_prediction(company_id:int):
     company, history=repo.company_history(company_id)
-    weather=repo.station_weather(int(company['station_id']))
+    station_id = company.get('station_id')
+    if not station_id:
+        raise HTTPException(422, '기업 관측소가 지정되지 않아 예측할 수 없습니다.')
+    weather=repo.station_weather(int(station_id))
     result=svc.run_recursive(model(),history,weather,company_id)
+    result['station_id']=int(station_id)
     run_id=repo.store_prediction(company_id,result)
     return {**result,'run_id':run_id,'company_id':company_id}
 
@@ -56,6 +60,8 @@ async def upload_usage(
         industry_code:str=Form(''), station_id:int=Form(...),file:UploadFile=File(...)):
     if not company_id.strip() or not company_name.strip() or station_id<=0:
         raise HTTPException(422,'기업 ID, 기업명, 지역은 필수입니다.')
+    if len(company_name.strip()) > 200:
+        raise HTTPException(422, '기업명은 200자 이하여야 합니다.')
     if not file.filename or not file.filename.lower().endswith('.csv'):
         raise HTTPException(422, 'CSV 파일만 업로드할 수 있습니다.')
     raw=await file.read(5*1024*1024+1)
@@ -122,7 +128,7 @@ def report(company_id:int):
     run=repo.latest_forecast(company_id)
     if run is None:
         raise HTTPException(404,'저장된 예측이 없습니다.')
-    baseline=[r['emission_value'] for r in history if r['month']<=run['base_month']][-3:]
+    baseline=[float(r['emission_value']) for r in history if r['month']<=run['base_month']][-3:]
     predicted=sum(float(r['predicted_emission']) for r in run['predictions'])
     previous=sum(baseline) if len(baseline)==3 else None
     change_pct=(predicted-previous)/previous*100 if previous and previous>0 else None

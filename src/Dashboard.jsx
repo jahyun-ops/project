@@ -73,7 +73,9 @@ function Dashboard({ onUploadSuccess }) {
 
       //업로드 성공 시 App.js로 companyId 전달
       if (onUploadSuccess) {
-        onUploadSuccess(companyInfo.id);
+        if (result.ready) {
+          onUploadSuccess(result.company_id);
+        }
       }
       
     } catch (error) {

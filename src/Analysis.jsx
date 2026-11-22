@@ -1,3 +1,4 @@
+import { API_BASE } from './api';
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import {
@@ -64,7 +65,7 @@ function Analysis({ companyId }) {
         setIsLoading(true);
         setError(null);
 
-        const BASE_URL = 'http://127.0.0.1:8000';
+        const BASE_URL = API_BASE;
 
         // 백엔드 API 호출
         const [
@@ -137,26 +138,21 @@ function Analysis({ companyId }) {
         // --------------------------------------------------
         // 4. 기여도 1위 변수명 매핑
         // --------------------------------------------------
-        const featureNameMapping = {
-          'elec_usage': '전력 사용량',
-          'gasline_usage': '휘발유 사용량',
-          'diesel_usage': '경유 사용량',
-          'butane_usage': '부탄 사용량',
-          'gas_usage': '도시가스 사용량',
-          'input_avg_temp': '평균 기온 (기후 요소)',
-          'off_days': '월간 휴무일수 (조업 환경)',
-          'is_holiday': '법정 공휴일 수'
+        const prettifyFeature = (name) => {
+          if (!name) return '알 수 없음';
+          const dict = { 'y_log_lag0': '최근 온실가스 배출량', '월': '월(계절)',
+            '전력': '전력 사용량', '도시가스': '도시가스 사용량',
+            '휘발유': '휘발유 사용량', '경유': '경유 사용량', '열': '열 사용량' };
+          if (dict[name]) return dict[name];
+          if (name.startsWith('y_log_작년동월')) return '전년도 동월 배출량';
+          if (name.startsWith('y_log_lag')) return '과거 온실가스 배출량';
+          return name.replace(/_lag\d+$/, ' (이전 월)')
+            .replace(/_h\d+$/, ' (미래 월)');
         };
 
         setTopFeature({
-          name:
-            featureNameMapping[
-              topFeatureRes.data.top_feature_name
-            ] ||
-            topFeatureRes.data.top_feature_name ||
-            '알 수 없음',
-
-          value: topFeatureRes.data.top_feature_importance
+          name: prettifyFeature(topFeatureRes.data.top_feature_name),
+          value: Number(topFeatureRes.data.top_feature_importance || 0)
         });
 
         setIsLoading(false);
@@ -164,9 +160,9 @@ function Analysis({ companyId }) {
       } catch (err) {
         console.error("API 호출 에러:", err);
 
-        setError(
-          "서버와 연결되지 않았습니다. 백엔드 서버를 확인해주세요."
-        );
+        const detail = err.response?.data?.detail;
+        setError(typeof detail === 'string' ? detail :
+          '분석 데이터를 가져오지 못했습니다. 업로드 및 백엔드 상태를 확인하세요.');
 
         setIsLoading(false);
       }
@@ -201,12 +197,12 @@ function Analysis({ companyId }) {
     <div className="space-y-8 animate-fade-in pb-12">
 
       {/* ==================================================
-          섹션 1: 최근 2개년 탄소 배출 추이
+          섹션 1: 최근 최대 24개월 배출 추이
       ================================================== */}
       <div className="bg-white p-8 rounded-3xl shadow-sm border border-slate-200">
 
         <h2 className="text-xl font-bold text-slate-800 mb-6">
-          최근 2개년 탄소 배출 추이
+          최근 최대 24개월 배출 추이
         </h2>
 
         <div className="w-full h-72">
@@ -327,12 +323,12 @@ function Analysis({ companyId }) {
         <div className="bg-white p-8 rounded-3xl shadow-sm border border-slate-200">
 
           <h2 className="text-xl font-bold text-slate-800 mb-6">
-            에너지 효율 레이더
+            에너지 사용량 지수 (이전 12개월=100)
           </h2>
 
           <div className="w-full h-72">
 
-            <ResponsiveContainer width="100%" height="100%">
+            {radarData.length < 1 ? <div className="h-full flex items-center justify-center text-slate-500 text-sm">비교하려면 연속 24개월 데이터가 필요합니다.</div> : <ResponsiveContainer width="100%" height="100%">
 
               <RadarChart
                 cx="50%"
@@ -346,7 +342,7 @@ function Analysis({ companyId }) {
                 <PolarAngleAxis dataKey="subject" />
 
                 <Radar
-                  name="자사"
+                  name="최근 12개월"
                   dataKey="company"
                   stroke="#10b981"
                   fill="#10b981"
@@ -354,7 +350,7 @@ function Analysis({ companyId }) {
                 />
 
                 <Radar
-                  name="평균"
+                  name="이전 12개월(100)"
                   dataKey="average"
                   stroke="#94a3b8"
                   fill="#94a3b8"
@@ -367,7 +363,7 @@ function Analysis({ companyId }) {
 
               </RadarChart>
 
-            </ResponsiveContainer>
+            </ResponsiveContainer>}
           </div>
         </div>
 
@@ -384,15 +380,15 @@ function Analysis({ companyId }) {
             </span>
 
             <h2 className="text-2xl font-bold text-slate-900 mt-2">
-              기여도 1위:{' '}
+              모델 전체 중요 변수:{' '}
               <span className="text-rose-600">
                 {topFeature.name}
               </span>
             </h2>
 
             <p className="text-slate-600 mt-4 text-sm">
-              해당 요인 변수가 전체 탄소 배출 변동량 모델 예측에{' '}
-              {topFeature.value}%의 중요도로 기여하고 있습니다.
+              전체 학습 모델의 변수 중요도 중 {topFeature.value}%를 차지합니다.
+              기업별 배출 원인이나 절감 효과를 뜻하지 않습니다.
             </p>
 
             <div className="mt-8 bg-slate-200 h-2 rounded-full">
@@ -400,7 +396,7 @@ function Analysis({ companyId }) {
               <div
                 className="bg-rose-500 h-2 rounded-full transition-all duration-1000"
                 style={{
-                  width: `${topFeature.value}%`
+                  width: `${Math.max(0, Math.min(100, topFeature.value))}%`
                 }}
               />
 

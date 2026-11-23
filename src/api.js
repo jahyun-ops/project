@@ -101,25 +101,17 @@ const real = {
   getEnergyInsights: (companyId) => request(`/api/analysis/energy-insights/${encodeURIComponent(companyId)}`),
   createReport: async (companyId) => {
     const result = await request(`/api/report/${encodeURIComponent(companyId)}`);
-    const top = result.top_feature;
-    const targets = top?.top_feature_name ? [{
-      title: '모델의 주요 입력 변수',
-      description: `${top.top_feature_name} (전체 모델 변수 중요도 ${top.top_feature_importance ?? '미확인'}%). 기업별 배출 원인이나 에너지원별 배출 비중은 아닙니다.`,
-    }] : [];
-    const titles = ['사용량 기록 및 점검', '에너지원별 변화 확인', '실측과 예측 비교'];
     return {
       report_id: `run-${result.company_id}-${result.base_month}`,
       forecast_id: null,
-      generated_at: new Date().toISOString(),
+      generated_at: result.generated_at || new Date().toISOString(),
       summary: result.summary,
-      targets,
-      action_plan: (result.recommendations || []).map((description, i) => ({
-        month: result.predictions?.[i]?.target_month,
-        title: titles[i] || `관리 항목 ${i+1}`,
-        description,
-      })),
-      limitations: result.limitations,
+      management_month: result.management_month,
+      energy_changes: result.energy_changes,
+      checklist: result.checklist || [],
+      limitations: result.limitations || [],
       weather_method: result.weather_method,
+      generation_mode: result.generation_mode || 'automatic',
     };
   },
 };

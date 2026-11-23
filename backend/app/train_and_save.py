@@ -15,11 +15,16 @@ from sklearn.svm import SVR
 from predict import *
 
 # DB 접속 설정 및 상수 정의
+from pathlib import Path
+from dotenv import load_dotenv
+load_dotenv(Path(__file__).resolve().parents[1] / '.env')
+
 db_config = {
-    'host': 'localhost',
-    'user': 'root',
-    'password': '2003',
-    'database': 'EcoDB'
+    'host': os.getenv('DB_HOST', 'localhost'),
+    'port': int(os.getenv('DB_PORT', '3306')),
+    'user': os.getenv('DB_USER', 'root'),
+    'password': os.environ['DB_PASSWORD'],
+    'database': os.getenv('DB_NAME', 'ecodb'),
 }
 
 MODEL_PATH = "./models/ensemble_model.pkl"

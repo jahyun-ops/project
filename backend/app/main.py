@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from app import repository as repo
 from app import services as svc
+from app import report_builder
 
 MODEL = None
 
@@ -157,28 +158,10 @@ def analysis_top_feature(company_id:int):
     return svc.top_feature_global(model())
 
 @app.get('/api/report/{company_id}')
-def report(company_id:int):
-    company,history=repo.company_history(company_id)
-    run=repo.latest_forecast(company_id)
+def report(company_id: int):
+    company, history = repo.company_history(company_id)
+    run = repo.latest_forecast(company_id)
     if run is None:
-        raise HTTPException(404,'저장된 예측이 없습니다.')
-    baseline=[float(r['emission_value']) for r in history if r['month']<=run['base_month']][-3:]
-    predicted=sum(float(r['predicted_emission']) for r in run['predictions'])
-    previous=sum(baseline) if len(baseline)==3 else None
-    change_pct=(predicted-previous)/previous*100 if previous and previous>0 else None
-    importance=svc.top_feature_global(model())
-    summary=(f'향후 3개월 예측 배출량 합계는 {predicted:,.2f}이며 '
-             + (f'직전 3개월 실측 합계 대비 {abs(change_pct):.1f}% {"증가" if change_pct>=0 else "감소"}할 것으로 추정됩니다.'
-                if change_pct is not None else '비교할 과거 실측 합계가 충분하지 않습니다.'))
-    return {'company_id':company_id,'company_name':company['company_name'],'base_month':run['base_month'],
-            'model_name':run['model_name'],'predictions':run['predictions'],
-            'cumulative_predicted':round(predicted,4),
-            'previous_3m_actual':round(previous,4) if previous is not None else None,
-            'change_percent':round(change_pct,2) if change_pct is not None else None,
-            'top_feature':importance,'summary':summary,
-            'recommendations':[
-                '실제 월별 사용량과 예측치를 비교해 차이가 큰 달을 점검하세요.',
-                '전력과 연료별 사용량을 정기적으로 기록하고 주요 증감 요인을 확인하세요.',
-                '예측은 미래 에너지 사용량을 최근 수준으로 가정합니다. 운영 계획 변경 시 재검토하세요.'
-            ],'limitations': '이 결과는 통계적 예측입니다. 설비 고장이나 저감 효과를 확정적으로 진단하지 않습니다.',
-            'weather_method':run['weather_method']}
+        raise HTTPException(404, '저장된 예측이 없습니다.')
+    result = report_builder.make_report(company, history, run)
+    return report_builder.maybe_ai_enrich(result)

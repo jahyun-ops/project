@@ -47,12 +47,12 @@ function App() {
             <div className="pb-4">
               <div className="flex items-baseline gap-3">
                 <span className="text-[19px] font-extrabold tracking-tight text-stone-900">
-                  ECO-TRACK
+                  데이터로 보는 탄소의 내일
                 </span>
                 <span className="num text-[11px] text-stone-400">v1.0</span>
               </div>
               <p className="text-[13px] text-stone-500 mt-0.5">
-                머신러닝 기반 기업 온실가스 배출량 예측 시스템
+                기업 온실가스 배출량 예측 웹서비스
               </p>
             </div>
 
@@ -108,7 +108,7 @@ function App() {
 
       <footer className="max-w-6xl mx-auto px-6 pb-10">
         <div className="border-t border-stone-200 pt-5 flex flex-col sm:flex-row justify-between gap-2 text-[12px] text-stone-400">
-          <span>ECO-TRACK · 졸업 프로젝트</span>
+          <span>데이터로 보는 탄소의 내일 · 기업 온실가스 배출량 예측 웹서비스</span>
           <span className="num flex items-center gap-2">
             <span
               className={`w-1.5 h-1.5 rounded-full ${

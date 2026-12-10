@@ -1,70 +1,77 @@
-# Getting Started with Create React App
+# EcoTrack — 기업 온실가스 배출량 예측
 
-This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
+기업의 월별 에너지 사용량과 배출 이력을 바탕으로 향후 1~3개월의 온실가스 배출량을 예측하는 졸업프로젝트입니다. 머신러닝 예측전략 비교 실험과 XGBoost Recursive 기반 웹서비스로 구성됩니다.
 
-## Available Scripts
+## 주요 기능
 
-In the project directory, you can run:
+- 기업정보 입력 및 기상 관측소 연결
+- 월별 에너지 사용량과 배출량 CSV 업로드 및 검증
+- 향후 1~3개월 배출량과 3개월 누적 배출량 예측
+- 과거 배출량과 미래 예측 결과 시각화
+- 에너지원별 사용량 변화 분석
+- 관리 리포트 생성 및 PDF 다운로드
 
-### `npm start`
+사용 흐름: 기업정보 입력 → CSV 업로드 → 데이터 검증 및 저장 → 3개월 예측 → 분석 화면 및 리포트 확인
 
-Runs the app in the development mode.\
-Open [http://localhost:3000](http://localhost:3000) to view it in your browser.
+## 기술 구성
 
-The page will reload when you make changes.\
-You may also see any lint errors in the console.
+- 프론트엔드: React, Create React App, Tailwind CSS, Recharts
+- PDF 출력: jsPDF, html2canvas
+- 백엔드: FastAPI, Uvicorn
+- 데이터 처리: pandas, NumPy
+- 서비스 예측 모델: XGBoost Recursive
+- 비교 실험: Random Forest, XGBoost, LightGBM
+- 데이터베이스: MySQL
+- 선택적 리포트 문장 생성: OpenAI API
 
-### `npm test`
+OpenAI API는 서버가 계산한 통계에 대한 설명 문장을 보완합니다. 배출량 예측값은 XGBoost가 계산합니다. AI 기능을 비활성화하거나 API 호출에 실패하면 기본 리포트를 제공합니다.
 
-Launches the test runner in the interactive watch mode.\
-See the section about [running tests](https://facebook.github.io/create-react-app/docs/running-tests) for more information.
+## 데이터
 
-### `npm run build`
+- 분석 단위: 기관·사업소별 월별 관측치
+- 기관·사업소 수: 16개
+- 전체 관측치: 703행
+- 전체 기간: 2014년 1월~2025년 2월
+- 기관별 관측 기간: 19~118개월
+- 원본 열 수: 20개
+- 모델 입력: 파생변수 포함 40개
 
-Builds the app for production to the `build` folder.\
-It correctly bundles React in production mode and optimizes the build for the best performance.
+기관마다 관측 기간이 다른 불균형 패널입니다. 데이터 출처, 컬럼, 전처리와 업로드 규칙은 [DATA_DESCRIPTION.md](DATA_DESCRIPTION.md)에 설명합니다.
 
-The build is minified and the filenames include the hashes.\
-Your app is ready to be deployed!
+## 예측 모델과 실험
 
-See the section about [deployment](https://facebook.github.io/create-react-app/docs/deployment) for more information.
+Random Forest, XGBoost, LightGBM에 Direct, Recursive, Multi-output 전략을 적용한 9개 조합을 비교합니다. 추가로 독립 출력 래퍼와 Direct의 예측 동치 여부를 검사합니다.
 
-### `npm run eject`
+- Direct: H1, H2, H3 각각에 독립 모델을 학습합니다.
+- Recursive: 1개월 예측 모델을 반복 적용하고 이전 예측값으로 배출량 입력을 갱신합니다.
+- Multi-output: Random Forest는 네이티브 다중출력, XGBoost는 벡터 출력 트리, LightGBM은 horizon-stacked 방식을 사용합니다.
 
-**Note: this is a one-way operation. Once you `eject`, you can't go back!**
+기업명을 시드 42로 섞은 뒤 5개 fold에 순환 배정합니다. 같은 기업은 학습과 평가에 동시에 포함되지 않습니다. 제공된 v6 코드는 sklearn의 `GroupKFold` 클래스를 직접 호출하지 않고 기업 단위 고정 분할을 구현합니다. 이 평가는 학습에 포함되지 않은 기업에 대한 일반화 성능을 측정하며 시간 순서에 따른 미래 기간 검증과는 구분됩니다.
 
-If you aren't satisfied with the build tool and configuration choices, you can `eject` at any time. This command will remove the single build dependency from your project.
+제공 데이터와 v6 전처리로 확인한 평가 규모는 기준시점 479개, 조합당 H1~H3 예측점 1,437개입니다. 평가는 시점별 R²·MAE·RMSE와 Path_MAE, Path_RMSE, Cumulative_3M_MAE, Cumulative_3M_Bias, Mean_MaxAE를 사용합니다.
 
-Instead, it will copy all the configuration files and the transitive dependencies (webpack, Babel, ESLint, etc) right into your project so you have full control over them. All of the commands except `eject` will still work, but they will point to the copied scripts so you can tweak them. At this point you're on your own.
+### 논문 실험과 서비스의 입력 조건
 
-You don't have to ever use `eject`. The curated feature set is suitable for small and middle deployments, and you shouldn't feel obligated to use this feature. However we understand that this tool wouldn't be useful if you couldn't customize it when you are ready for it.
+미래 기상정보
+- 비교 실험에서는 H1~H3의 기상 관측값이 사전에 제공된다고 가정합니다.
+- 웹서비스에서는 기준월까지의 관측소별 과거 동일 월 평균을 사용합니다.
 
-## Learn More
+기상정보 부족 시 처리
+- 비교 실험에서는 학습 기업 통계로 결측값을 대체한 뒤 공통 표본을 구성합니다.
+- 웹서비스에서는 저장된 모델의 기본값을 사용하고 기본값도 없으면 0을 사용합니다.
 
-You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
+모델 사용 방식
+- 비교 실험에서는 fold별로 모델을 학습하고 평가합니다.
+- 웹서비스에서는 저장된 XGBoost Recursive 모델을 불러와 예측합니다.
 
-To learn React, check out the [React documentation](https://reactjs.org/).
+미래 에너지 사용량
+- 비교 실험의 Recursive 전략과 웹서비스 모두 기준월의 사용량을 유지한다고 가정합니다.
 
-### Code Splitting
+## 상세 문서
 
-This section has moved here: [https://facebook.github.io/create-react-app/docs/code-splitting](https://facebook.github.io/create-react-app/docs/code-splitting)
+- [코드 설명](CODE_GUIDE.md)
+- [데이터 설명](DATA_DESCRIPTION.md)
 
-### Analyzing the Bundle Size
+## 생성형 AI 활용 안내
 
-This section has moved here: [https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size](https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size)
-
-### Making a Progressive Web App
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app](https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app)
-
-### Advanced Configuration
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/advanced-configuration](https://facebook.github.io/create-react-app/docs/advanced-configuration)
-
-### Deployment
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/deployment](https://facebook.github.io/create-react-app/docs/deployment)
-
-### `npm run build` fails to minify
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify](https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify)
+본 프로젝트의 코드 및 문서 작성 과정에서 생성형 AI를 활용하였으며 작성자가 내용을 검토·수정하였습니다.
